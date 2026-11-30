@@ -60,6 +60,10 @@ class DietPlanState {
   final bool isLoading;
   final String? error;
   final int selectedDay;
+  final String? regenStatus; // idle | running | done | error
+  final String? regenMessage;
+  final List<String> pendingDates;
+  final List<String> readyDates;
 
   DietPlanState({
     this.currentPlan,
@@ -68,7 +72,13 @@ class DietPlanState {
     this.isLoading = false,
     this.error,
     this.selectedDay = 1,
+    this.regenStatus,
+    this.regenMessage,
+    this.pendingDates = const [],
+    this.readyDates = const [],
   });
+
+  bool get isRegenerating => regenStatus == 'running';
 
   DietPlanState copyWith({
     DietPlan? currentPlan,
@@ -78,6 +88,10 @@ class DietPlanState {
     Object? error = _unset,
     int? selectedDay,
     bool clearPlan = false,
+    Object? regenStatus = _unset,
+    Object? regenMessage = _unset,
+    List<String>? pendingDates,
+    List<String>? readyDates,
   }) {
     return DietPlanState(
       currentPlan: clearPlan ? null : (currentPlan ?? this.currentPlan),
@@ -86,6 +100,14 @@ class DietPlanState {
       isLoading: isLoading ?? this.isLoading,
       error: identical(error, _unset) ? this.error : error as String?,
       selectedDay: selectedDay ?? this.selectedDay,
+      regenStatus: identical(regenStatus, _unset)
+          ? this.regenStatus
+          : regenStatus as String?,
+      regenMessage: identical(regenMessage, _unset)
+          ? this.regenMessage
+          : regenMessage as String?,
+      pendingDates: pendingDates ?? this.pendingDates,
+      readyDates: readyDates ?? this.readyDates,
     );
   }
 }
@@ -208,16 +230,37 @@ class DietPlanNotifier extends StateNotifier<DietPlanState> {
   }) async {
     state = state.copyWith(isLoading: true, error: null);
     try {
-      final plan = await _repository.updatePreferences(
+      final data = await _repository.updatePreferences(
         dietaryPreference: dietaryPreference,
         cuisinePreferences: cuisinePreferences,
         dislikes: dislikes,
         regeneratePlan: regeneratePlan,
       );
-      if (plan != null) {
-        state = state.copyWith(currentPlan: plan, isLoading: false);
+      final planJson = data['plan'];
+      final job = data['regen_job'] is Map
+          ? Map<String, dynamic>.from(data['regen_job'] as Map)
+          : <String, dynamic>{};
+      if (planJson is Map) {
+        state = state.copyWith(
+          currentPlan: DietPlan.fromJson(Map<String, dynamic>.from(planJson)),
+          isLoading: false,
+          regenStatus: job['status']?.toString() ?? 'done',
+          regenMessage: job['message']?.toString() ??
+              'First day ready — updating the rest in the background…',
+          pendingDates: (job['pending_dates'] as List? ?? [])
+              .map((e) => e.toString())
+              .toList(),
+          readyDates: (job['ready_dates'] as List? ?? [])
+              .map((e) => e.toString())
+              .toList(),
+        );
       } else {
         await loadCurrentDietPlan();
+      }
+      if (state.regenStatus == 'running') {
+        // Fire-and-forget poll so Plan updates day-by-day
+        // ignore: unawaited_futures
+        pollRegenUntilDone();
       }
     } catch (e) {
       state = state.copyWith(
@@ -226,6 +269,38 @@ class DietPlanNotifier extends StateNotifier<DietPlanState> {
       );
       rethrow;
     }
+  }
+
+  Future<void> pollRegenUntilDone({int maxAttempts = 40}) async {
+    for (var i = 0; i < maxAttempts; i++) {
+      await Future<void>.delayed(const Duration(seconds: 2));
+      try {
+        final data = await _repository.getRegenStatus();
+        final status = data['status']?.toString() ?? 'idle';
+        final planJson = data['plan'];
+        state = state.copyWith(
+          currentPlan: planJson is Map
+              ? DietPlan.fromJson(Map<String, dynamic>.from(planJson))
+              : state.currentPlan,
+          regenStatus: status,
+          regenMessage: data['message']?.toString(),
+          pendingDates: (data['pending_dates'] as List? ?? [])
+              .map((e) => e.toString())
+              .toList(),
+          readyDates: (data['ready_dates'] as List? ?? [])
+              .map((e) => e.toString())
+              .toList(),
+        );
+        if (status != 'running') return;
+      } catch (_) {
+        // Keep trying briefly
+      }
+    }
+  }
+
+  bool isDatePending(String date) {
+    final d = date.length >= 10 ? date.substring(0, 10) : date;
+    return state.pendingDates.contains(d);
   }
 }
 

@@ -4,9 +4,9 @@ import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import '../../core/network/dio_client.dart';
 import '../widgets/bottom_nav_bar.dart';
+import 'activity/activity_screen.dart';
 import 'dashboard/dashboard_screen.dart';
 import 'diet_plan/diet_plan_list_screen.dart';
-import 'labs/lab_trends_screen.dart';
 import 'chat/ai_chat_screen.dart';
 import 'profile/profile_screen.dart';
 
@@ -28,7 +28,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
   final List<Widget> _screens = [
     const DashboardScreen(),
     const DietPlanListScreen(),
-    const LabTrendsScreen(),
+    const ActivityScreen(),
     const AiChatScreen(),
     const ProfileScreen(),
   ];

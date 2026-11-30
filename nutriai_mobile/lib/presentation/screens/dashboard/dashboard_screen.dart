@@ -140,8 +140,8 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                         const SizedBox(width: 10),
                         Expanded(
                           child: _ActionTile(
-                            label: 'Trends',
-                            icon: Icons.timeline_outlined,
+                            label: 'Activity',
+                            icon: Icons.directions_walk_rounded,
                             color: const Color(0xFF1B4F72),
                             onTap: () => MainNavController.switchToTab(context, 2),
                           ),

@@ -106,9 +106,9 @@ class _DietaryPreferencesScreenState
           );
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
+        const SnackBar(
           content: Text(
-            'Saved as $_dietaryPreference. Today & past meals stay; remaining days of this week were updated.',
+            'Saved. Past days & Done meals stay locked. First upcoming day is ready — rest update in the background.',
           ),
         ),
       );

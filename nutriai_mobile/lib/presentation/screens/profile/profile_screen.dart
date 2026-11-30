@@ -11,6 +11,7 @@ import '../auth/login_screen.dart';
 import '../diet_plan/diet_plan_history_screen.dart';
 import '../goals/goals_screen.dart';
 import '../lab_results/lab_results_list_screen.dart';
+import '../labs/lab_trends_screen.dart';
 import '../labs/paste_labs_screen.dart';
 import '../onboarding/intent_onboarding_screen.dart';
 import 'dietary_preferences_screen.dart';
@@ -57,6 +58,9 @@ class ProfileScreen extends ConsumerWidget {
                 }),
                 _buildListTile(context, Icons.science_outlined, 'Lab results', () {
                   Navigator.push(context, MaterialPageRoute(builder: (_) => const LabResultsListScreen()));
+                }),
+                _buildListTile(context, Icons.show_chart_rounded, 'Lab Trends', () {
+                  Navigator.push(context, MaterialPageRoute(builder: (_) => const LabTrendsScreen()));
                 }),
                 _buildListTile(context, Icons.upload_file_outlined, 'Upload / paste labs', () {
                   Navigator.push(

@@ -131,6 +131,9 @@ class MealPlan extends Equatable {
   final String mealType;
   final int recipeId;
   final Recipe? recipe;
+  final String? whyForYou;
+  final String regenStatus; // ready | pending
+  final bool adherenceLocked;
 
   const MealPlan({
     required this.day,
@@ -138,7 +141,12 @@ class MealPlan extends Equatable {
     required this.mealType,
     required this.recipeId,
     this.recipe,
+    this.whyForYou,
+    this.regenStatus = 'ready',
+    this.adherenceLocked = false,
   });
+
+  bool get isPending => regenStatus == 'pending' || recipe == null && recipeId == 0;
 
   factory MealPlan.fromJson(Map<String, dynamic> json) {
     Recipe? recipe;
@@ -149,17 +157,22 @@ class MealPlan extends Equatable {
         recipe = null;
       }
     }
+    final why = json['why_for_you']?.toString() ??
+        (recipe != null ? _asMap(json['recipe'])['why_for_you']?.toString() : null);
     return MealPlan(
       day: _asInt(json['day'], 1),
       date: _asString(json['date']),
       mealType: _asString(json['meal_type'], 'meal'),
       recipeId: _asInt(json['recipe_id']),
       recipe: recipe,
+      whyForYou: why,
+      regenStatus: _asString(json['regen_status'], recipe == null ? 'pending' : 'ready'),
+      adherenceLocked: json['adherence_locked'] == true || json['locked'] == true,
     );
   }
 
   @override
-  List<Object?> get props => [day, date, mealType, recipeId];
+  List<Object?> get props => [day, date, mealType, recipeId, regenStatus];
 }
 
 class Recipe extends Equatable {
