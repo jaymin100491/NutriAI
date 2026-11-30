@@ -32,6 +32,12 @@ class ApiConstants {
   static const String dietPlanWeeklyGenerate = '$apiV1/diet-plans/weekly/generate';
   static const String dietPlanWeeklyNext = '$apiV1/diet-plans/weekly/next';
   static const String dietPlanHistory = '$apiV1/diet-plans/history';
+  static const String dietPlanRegenStatus = '$apiV1/diet-plans/regen-status';
+
+  static const String activityCatalog = '$apiV1/activity/catalog';
+  static const String activityTargets = '$apiV1/activity/targets';
+  static const String activityLog = '$apiV1/activity/log';
+  static const String activityProgress = '$apiV1/activity/progress';
 
   static const String adminUsers = '$apiV1/admin/users';
   static const String adminStats = '$apiV1/admin/stats';

@@ -7,7 +7,7 @@ from app.schemas.diet_plan import DietPlanRequest, DietPlanResponse
 from app.core.security import get_current_user
 from app.db.database import get_db
 from app.db.models import DietPlanRecord
-from app.db.store import get_user_preferences, set_user_preferences
+from app.db.store import get_user_preferences, set_user_preferences, get_user_plan
 from app.services.diet_plan_engine import (
     generate_diet_plan,
     get_or_create_plan,
@@ -23,6 +23,7 @@ from app.services.weekly_plan_service import (
     generate_weekly_plan,
     regenerate_remaining_days,
 )
+from app.services.plan_regen_service import start_progressive_regen, get_regen_job
 from app.services.lab_result_service import get_lab_results_for_user
 
 router = APIRouter()
@@ -263,6 +264,7 @@ async def update_preferences(
 
     plan = None
     patch_meta = None
+    regen_job = None
     if request.regenerate_plan and changed:
         user = {
             **current_user,
@@ -270,8 +272,17 @@ async def update_preferences(
             "cuisine_preferences": prefs.get("cuisine_preferences", []),
             "allergies": prefs.get("allergies", []),
         }
-        # Mid-week safe: keep today + past, only rebuild remaining days
-        plan = regenerate_remaining_days(user)
+        # Progressive: first future day ready now; rest fill in background.
+        # Never touches past days or meals marked Done.
+        result = start_progressive_regen(
+            user,
+            change_summary=(
+                f"Preferences → {prefs.get('dietary_preference', 'omnivore')}"
+                f" / {', '.join(prefs.get('cuisine_preferences') or []) or 'mixed cuisine'}"
+            ),
+        )
+        plan = result.get("plan")
+        regen_job = result.get("job")
         patch_meta = (plan or {}).get("preference_patch")
         if history:
             history[-1]["plan_patch"] = patch_meta
@@ -295,7 +306,27 @@ async def update_preferences(
         "plan_regenerated": plan is not None,
         "remaining_days_only": bool(patch_meta),
         "preference_patch": patch_meta,
+        "regen_job": regen_job,
         "plan": plan,
+    }
+
+
+@router.get("/regen-status")
+async def plan_regen_status(current_user: dict = Depends(get_current_user)):
+    """Poll progressive preference-regen job + current plan snapshot."""
+    user_id = int(current_user["id"])
+    job = get_regen_job(user_id)
+    plan = get_user_plan(user_id) if job.get("status") in ("running", "done", "error") else None
+    # Always attach latest plan while a job exists so UI can refresh day-by-day
+    if plan is None and job.get("status") != "idle":
+        plan = get_user_plan(user_id)
+    return {
+        "job": job,
+        "plan": plan,
+        "pending_dates": job.get("pending_dates") or [],
+        "ready_dates": job.get("ready_dates") or [],
+        "status": job.get("status") or "idle",
+        "message": job.get("message") or "",
     }
 
 

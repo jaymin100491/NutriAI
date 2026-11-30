@@ -450,133 +450,13 @@ def regenerate_remaining_days(
     effective_after: Optional[date] = None,
 ) -> Dict[str, Any]:
     """
-    Preference change mid-week: keep today + past meals, rebuild only future days.
-    Does not archive the current week — patches the current plan in place.
+    Preference change mid-week — progressive path:
+    keep past + today + Done meals; first future day ready immediately.
     """
-    user_id = int(user["id"])
-    today = effective_after or date.today()
-    monday, sunday = week_bounds(today)
-    existing = get_user_plan(user_id)
+    from app.services.plan_regen_service import start_progressive_regen
 
-    if not existing or existing.get("week_start") != monday.isoformat():
-        return generate_weekly_plan(user, for_next_week=False, allow_ai=True)
-
-    prefs = get_user_preferences(user_id)
-    dietary = prefs.get("dietary_preference") or user.get("dietary_preference") or "omnivore"
-    dislikes = prefs.get("dislikes") or []
-    cuisine_prefs = normalize_cuisine_list(
-        prefs.get("cuisine_preferences")
-        or user.get("cuisine_preferences")
-        or ["Indian", "Mediterranean", "Mexican", "Thai", "Japanese", "American"]
-    )
-    goals = get_goals_for_user(user_id, user) or []
-    primary = (goals[0] if goals else {}).get("goal_type") or "increase_energy"
-    target_calories, macro_targets, goal_tags = _nutrition_for_goal(primary, goals)
-    rng = random.Random(hash(f"{user_id}|remaining|{today.isoformat()}|{dietary}") & 0xFFFFFFFF)
-
-    keep: List[Dict[str, Any]] = []
-    for m in existing.get("meals") or []:
-        try:
-            md = date.fromisoformat(str(m.get("date") or "")[:10])
-        except ValueError:
-            continue
-        if md <= today:
-            keep.append(deepcopy(m))
-
-    future: List[Dict[str, Any]] = []
-    recent_names: List[str] = [str((m.get("recipe") or {}).get("name") or "") for m in keep][-8:]
-
-    # Prefer AI for remaining days only for allowlisted users (e.g. jaymin@nutriai.app)
-    if ai_meal_generation_enabled_for(user):
-        weekdays = []
-        d0 = monday
-        while d0 <= sunday:
-            weekdays.append(d0.strftime("%A"))
-            d0 += timedelta(days=1)
-        goal_labels = [
-            next((g.get("label") for g in goals if g.get("goal_type") == gt), gt)
-            for gt in [g.get("goal_type") for g in goals if g.get("goal_type")]
-        ] or [primary]
-        ai = generate_ai_week_meals(
-            dietary=dietary,
-            cuisine_prefs=cuisine_prefs,
-            dislikes=dislikes,
-            goal_labels=goal_labels,
-            target_calories=int(existing.get("target_calories") or target_calories),
-            week_start=monday.isoformat(),
-            weekdays=weekdays,
-            lab_summary=None,
-            biometric_notes=None,
-        )
-        if ai and ai.get("meals"):
-            for m in ai["meals"]:
-                try:
-                    md = date.fromisoformat(str(m.get("date") or "")[:10])
-                except ValueError:
-                    # AI may only set day index
-                    day_num = int(m.get("day") or 0)
-                    if day_num < 1:
-                        continue
-                    md = monday + timedelta(days=day_num - 1)
-                    m = {**m, "date": md.isoformat(), "weekday": md.strftime("%A")}
-                if md <= today:
-                    continue
-                recipe = m.get("recipe") or {}
-                if recipe and not _recipe_matches_diet(recipe, dietary):
-                    continue
-                future.append(deepcopy(m))
-
-    have = {(m.get("date"), m.get("meal_type")) for m in future}
-    d = today + timedelta(days=1)
-    while d <= sunday:
-        for meal_type in MEAL_TYPES:
-            key = (d.isoformat(), meal_type)
-            if key in have:
-                continue
-            pool = _filter_professional(meal_type, dietary, dislikes, goal_tags, cuisine_prefs)
-            pool = [p for p in pool if p.get("name") not in recent_names[-8:]] or pool
-            if not pool:
-                continue
-            recipe = deepcopy(rng.choice(pool[: max(3, min(10, len(pool)))]))
-            recent_names.append(recipe.get("name") or "")
-            future.append(
-                {
-                    "day": (d - monday).days + 1,
-                    "weekday": d.strftime("%A"),
-                    "date": d.isoformat(),
-                    "meal_type": meal_type,
-                    "recipe_id": recipe["id"],
-                    "recipe": recipe,
-                    "cuisine_focus": recipe.get("cuisine_type"),
-                    "preference_updated": True,
-                }
-            )
-            have.add(key)
-        d += timedelta(days=1)
-
-    merged_meals = _sort_meals(keep + future)
-    plan = deepcopy(existing)
-    plan["meals"] = merged_meals
-    plan["dietary_preference"] = dietary
-    plan["cuisine_rotation"] = cuisine_prefs
-    plan["target_calories"] = int(existing.get("target_calories") or target_calories)
-    plan["macro_targets"] = existing.get("macro_targets") or macro_targets
-    plan["shopping_list"] = _build_shopping_list(merged_meals)
-    plan["preference_patch"] = {
-        "effective_after": today.isoformat(),
-        "kept_through": today.isoformat(),
-        "regenerated_from": (today + timedelta(days=1)).isoformat() if today < sunday else None,
-        "regenerated_to": sunday.isoformat() if today < sunday else None,
-        "remaining_meals": len(future),
-        "kept_meals": len(keep),
-    }
-    plan["ai_rationale"] = (
-        f"Preferences updated on {today.isoformat()}. "
-        f"Meals through today were kept unchanged; "
-        f"{len(future)} remaining meals regenerated for {dietary}."
-    )
-    plan["customization_count"] = int(plan.get("customization_count") or 0) + 1
-    return patch_user_plan(user_id, plan)
+    result = start_progressive_regen(user, change_summary="Preferences updated")
+    return result["plan"]
 
 
 def friday_release_next_week(user: Dict[str, Any]) -> Dict[str, Any]:

@@ -19,6 +19,12 @@ class MealPlan(BaseModel):
     meal_type: str
     recipe_id: int
     recipe: Optional[Dict[str, Any]] = None
+    why_for_you: Optional[str] = None
+    regen_status: Optional[str] = "ready"
+    adherence_locked: Optional[bool] = False
+    locked: Optional[bool] = False
+    preference_updated: Optional[bool] = False
+    cuisine_focus: Optional[str] = None
 
 
 class DietPlanResponse(BaseModel):
@@ -44,7 +50,14 @@ class DietPlanResponse(BaseModel):
     biometric_notes: Optional[List[str]] = None
     professional: Optional[bool] = None
     released_on: Optional[str] = None
+    preference_patch: Optional[Dict[str, Any]] = None
+    regen_job: Optional[Dict[str, Any]] = None
+    dietary_preference: Optional[str] = None
+    cuisine_rotation: Optional[List[str]] = None
+    nutrition_engine: Optional[Dict[str, Any]] = None
+    generation_source: Optional[str] = None
 
     class Config:
         from_attributes = True
+        extra = "allow"
 

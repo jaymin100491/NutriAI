@@ -178,12 +178,13 @@ class DietPlanRepository {
     return Map<String, dynamic>.from(response.data as Map);
   }
 
-  Future<DietPlan?> updatePreferences({
+  Future<Map<String, dynamic>> updatePreferences({
     required String dietaryPreference,
     required List<String> cuisinePreferences,
     required List<String> dislikes,
     bool regeneratePlan = true,
   }) async {
+    // Progressive regen returns first day quickly — keep timeout moderate
     final response = await _dioClient.dio.put(
       '${ApiConstants.apiV1}/diet-plans/preferences',
       data: {
@@ -192,12 +193,16 @@ class DietPlanRepository {
         'dislikes': dislikes,
         'regenerate_plan': regeneratePlan,
       },
-      options: regeneratePlan ? _aiPlanOptions : null,
+      options: Options(
+        sendTimeout: const Duration(seconds: 60),
+        receiveTimeout: const Duration(seconds: 60),
+      ),
     );
-    final data = response.data as Map<String, dynamic>;
-    if (data['plan'] != null) {
-      return DietPlan.fromJson(Map<String, dynamic>.from(data['plan'] as Map));
-    }
-    return null;
+    return Map<String, dynamic>.from(response.data as Map);
+  }
+
+  Future<Map<String, dynamic>> getRegenStatus() async {
+    final response = await _dioClient.dio.get(ApiConstants.dietPlanRegenStatus);
+    return Map<String, dynamic>.from(response.data as Map);
   }
 }

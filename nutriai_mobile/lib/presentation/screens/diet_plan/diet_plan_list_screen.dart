@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:intl/intl.dart';
 import '../../../core/theme/app_theme.dart';
+import '../../../data/models/diet_plan_model.dart';
 import '../../providers/diet_plan_provider.dart';
 import '../../widgets/craft/craft.dart';
 import 'daily_meals_screen.dart';
@@ -94,12 +95,15 @@ class _DietPlanListScreenState extends ConsumerState<DietPlanListScreen> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           _buildScheduleBanner(dietPlanState.schedule).craftIn(),
+                          if (dietPlanState.isRegenerating ||
+                              (dietPlanState.regenMessage?.isNotEmpty ?? false))
+                            _buildRegenBanner(dietPlanState).craftIn(delayMs: 20),
                           _buildPlanHeader(currentPlan).craftIn(delayMs: 40),
                           _buildEngineTargetsCard(currentPlan).craftIn(delayMs: 80),
                           _buildAiRationaleCard(currentPlan).craftIn(delayMs: 110),
                           _buildMacroTargets(currentPlan).craftIn(delayMs: 140),
                           _buildGoals(currentPlan).craftIn(delayMs: 160),
-                          _buildDaysList(currentPlan).craftIn(delayMs: 180),
+                          _buildDaysList(currentPlan, dietPlanState).craftIn(delayMs: 180),
                           const SizedBox(height: 88),
                         ],
                       ),
@@ -108,6 +112,46 @@ class _DietPlanListScreenState extends ConsumerState<DietPlanListScreen> {
         onPressed: _showGeneratePlanDialog,
         icon: const Icon(Icons.auto_awesome),
         label: const Text('Rebuild week'),
+      ),
+    );
+  }
+
+  Widget _buildRegenBanner(DietPlanState state) {
+    final running = state.isRegenerating;
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: running ? AppTheme.chipBg : AppTheme.successColor.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: AppTheme.borderSubtle),
+      ),
+      child: Row(
+        children: [
+          if (running)
+            const SizedBox(
+              width: 16,
+              height: 16,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            )
+          else
+            const Icon(Icons.check_circle, color: AppTheme.successColor, size: 18),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              state.regenMessage ??
+                  (running
+                      ? 'Updating remaining days in the background…'
+                      : 'Remaining days are ready'),
+              style: GoogleFonts.plusJakartaSans(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                height: 1.35,
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -503,7 +547,7 @@ class _DietPlanListScreenState extends ConsumerState<DietPlanListScreen> {
     );
   }
 
-  Widget _buildDaysList(dynamic currentPlan) {
+  Widget _buildDaysList(dynamic currentPlan, DietPlanState planState) {
     final groupedMeals = <int, List<dynamic>>{};
     for (var meal in currentPlan.meals) {
       if (!groupedMeals.containsKey(meal.day)) {
@@ -529,8 +573,11 @@ class _DietPlanListScreenState extends ConsumerState<DietPlanListScreen> {
             final day = entry.key;
             final meals = entry.value;
             final date = DateTime.parse(currentPlan.startDate).add(Duration(days: day - 1));
+            final dateStr = DateFormat('yyyy-MM-dd').format(date);
             final isToday =
                 date.year == today.year && date.month == today.month && date.day == today.day;
+            final isPending = planState.pendingDates.contains(dateStr) ||
+                meals.any((m) => m is MealPlan ? m.isPending : false);
             final cals = meals.fold<int>(0, (sum, m) {
               try {
                 return sum + ((m.recipe?.nutrition.calories as int?) ?? 0);
@@ -547,12 +594,24 @@ class _DietPlanListScreenState extends ConsumerState<DietPlanListScreen> {
                 child: InkWell(
                   borderRadius: BorderRadius.circular(18),
                   onTap: () {
+                    if (isPending) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            planState.regenMessage ??
+                                'Still updating meals for ${DateFormat('EEEE').format(date)}… '
+                                'Past days and Done meals stay locked.',
+                          ),
+                        ),
+                      );
+                      return;
+                    }
                     Navigator.push(
                       context,
                       MaterialPageRoute(
                         builder: (_) => DailyMealsScreen(
                           day: day,
-                          date: DateFormat('yyyy-MM-dd').format(date),
+                          date: dateStr,
                           meals: meals,
                         ),
                       ),
