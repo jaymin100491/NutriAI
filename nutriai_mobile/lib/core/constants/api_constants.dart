@@ -38,6 +38,11 @@ class ApiConstants {
   static const String activityTargets = '$apiV1/activity/targets';
   static const String activityLog = '$apiV1/activity/log';
   static const String activityProgress = '$apiV1/activity/progress';
+  static const String trainerToday = '$apiV1/activity/trainer/today';
+  static const String trainerSetup = '$apiV1/activity/trainer/setup';
+  static const String trainerCheckIn = '$apiV1/activity/trainer/check-in';
+  static const String trainerProgress = '$apiV1/activity/trainer/progress';
+  static const String trainerOptions = '$apiV1/activity/trainer/options';
 
   static const String adminUsers = '$apiV1/admin/users';
   static const String adminStats = '$apiV1/admin/stats';

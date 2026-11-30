@@ -33,9 +33,9 @@ class BottomNavBar extends StatelessWidget {
             label: 'Plan',
           ),
           NavigationDestination(
-            icon: Icon(Icons.directions_walk_outlined),
-            selectedIcon: Icon(Icons.directions_walk_rounded),
-            label: 'Activity',
+            icon: Icon(Icons.fitness_center_outlined),
+            selectedIcon: Icon(Icons.fitness_center_rounded),
+            label: 'Trainer',
           ),
           NavigationDestination(
             icon: Icon(Icons.auto_awesome_outlined),

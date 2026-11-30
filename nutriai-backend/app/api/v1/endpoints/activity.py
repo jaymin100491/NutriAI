@@ -1,14 +1,23 @@
-"""Activity / exercise goals + logging for engagement graphs."""
+"""Activity + NutriAI Trainer (professional progressive coaching)."""
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
 
 from app.core.security import get_current_user
+from app.db.database import get_db
 from app.db.store import get_user_preferences, set_user_preferences
+from app.services.lab_result_service import get_lab_results_for_user
+from app.services.trainer_engine import (
+    check_in_today,
+    get_or_create_today_session,
+    save_trainer_setup,
+    trainer_progress,
+)
 
 router = APIRouter()
 
@@ -60,6 +69,18 @@ class ActivityLogRequest(BaseModel):
     notes: Optional[str] = None
 
 
+class TrainerSetupRequest(BaseModel):
+    equipment: str = "none"  # none | dumbbells | gym
+    minutes_available: int = 20
+    experience: str = "beginner"  # beginner | intermediate | advanced
+    limitations: List[str] = Field(default_factory=list)
+
+
+class TrainerCheckInRequest(BaseModel):
+    status: str  # done | partial | skipped
+    notes: Optional[str] = None
+
+
 def _catalog() -> List[Dict[str, Any]]:
     return [dict(a) for a in _DEFAULT_ACTIVITIES]
 
@@ -67,6 +88,97 @@ def _catalog() -> List[Dict[str, Any]]:
 def _week_start(ref: Optional[date] = None) -> date:
     d = ref or date.today()
     return d - timedelta(days=d.weekday())
+
+
+def _labs(db: Session, user_id: int) -> List[Dict[str, Any]]:
+    try:
+        return get_lab_results_for_user(db, user_id) or []
+    except Exception:
+        return []
+
+
+# ----- Trainer (primary) -----
+
+
+@router.get("/trainer/today")
+async def trainer_today(
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    labs = _labs(db, int(current_user["id"]))
+    return get_or_create_today_session(current_user, lab_results=labs)
+
+
+@router.put("/trainer/setup")
+async def trainer_setup(
+    request: TrainerSetupRequest,
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    save_trainer_setup(
+        int(current_user["id"]),
+        request.model_dump() if hasattr(request, "model_dump") else request.dict(),
+    )
+    labs = _labs(db, int(current_user["id"]))
+    return get_or_create_today_session(current_user, lab_results=labs, force_new=True)
+
+
+@router.post("/trainer/check-in")
+async def trainer_check_in(
+    request: TrainerCheckInRequest,
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    labs = _labs(db, int(current_user["id"]))
+    try:
+        return check_in_today(
+            current_user,
+            status=request.status,
+            notes=request.notes,
+            lab_results=labs,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/trainer/progress")
+async def trainer_progress_endpoint(
+    days: int = 28,
+    current_user: dict = Depends(get_current_user),
+):
+    return trainer_progress(current_user, days=days)
+
+
+@router.get("/trainer/options")
+async def trainer_options(current_user: dict = Depends(get_current_user)):
+    return {
+        "equipment": [
+            {"id": "none", "label": "Bodyweight only", "hint": "Home / travel"},
+            {"id": "dumbbells", "label": "Dumbbells / bands", "hint": "Home gym light"},
+            {"id": "gym", "label": "Full gym", "hint": "Machines + free weights"},
+        ],
+        "minutes": [10, 15, 20, 30, 45],
+        "experience": [
+            {"id": "beginner", "label": "Beginner", "hint": "New or returning"},
+            {"id": "intermediate", "label": "Intermediate", "hint": "Consistent 3–6 months"},
+            {"id": "advanced", "label": "Advanced", "hint": "Years of training"},
+        ],
+        "limitations": [
+            {"id": "none", "label": "No limitations"},
+            {"id": "knees", "label": "Knees"},
+            {"id": "back", "label": "Low back"},
+            {"id": "shoulders", "label": "Shoulders"},
+            {"id": "wrists", "label": "Wrists"},
+            {"id": "balance", "label": "Balance"},
+        ],
+        "note": (
+            "Nutrition goals from Profile drive training intent. "
+            "This setup only asks what a trainer must know: equipment, time, experience, limits."
+        ),
+    }
+
+
+# ----- Legacy simple activity logging (kept for charts / compat) -----
 
 
 @router.get("/catalog")
@@ -145,7 +257,7 @@ async def log_activity(
     logs.append(entry)
     prefs["activity_logs"] = logs[-400:]
     set_user_preferences(user_id, prefs)
-    return {"ok": True, "entry": entry, "progress": await _progress_payload(user_id)}
+    return {"ok": True, "entry": entry}
 
 
 @router.get("/progress")
@@ -153,79 +265,5 @@ async def activity_progress(
     days: int = 28,
     current_user: dict = Depends(get_current_user),
 ):
-    return await _progress_payload(int(current_user["id"]), days=days)
-
-
-async def _progress_payload(user_id: int, days: int = 28) -> Dict[str, Any]:
-    prefs = get_user_preferences(user_id)
-    selected = list(prefs.get("activity_selected_ids") or ["walk", "strength"])
-    overrides = dict(prefs.get("activity_target_overrides") or {})
-    catalog = {a["id"]: a for a in _catalog()}
-    logs = list(prefs.get("activity_logs") or [])
-    cutoff = (date.today() - timedelta(days=max(1, days) - 1)).isoformat()
-    logs = [e for e in logs if str(e.get("date") or "") >= cutoff]
-
-    week_start = _week_start()
-    week_end = week_start + timedelta(days=6)
-    series: Dict[str, List[Dict[str, Any]]] = {}
-    this_week_totals: Dict[str, float] = {sid: 0.0 for sid in selected}
-
-    for e in logs:
-        aid = str(e.get("activity_id") or "")
-        if aid not in selected:
-            continue
-        d = str(e.get("date") or "")[:10]
-        val = float(e.get("value") or 0)
-        series.setdefault(aid, []).append({"date": d, "value": val})
-        try:
-            ed = date.fromisoformat(d)
-        except ValueError:
-            continue
-        if week_start <= ed <= week_end:
-            this_week_totals[aid] = this_week_totals.get(aid, 0) + val
-
-    cards = []
-    for sid in selected:
-        base = catalog.get(sid) or {"id": sid, "label": sid, "unit": "units", "weekly_target": 1}
-        target = int(overrides.get(sid) or base.get("weekly_target") or 1)
-        done = round(this_week_totals.get(sid, 0), 1)
-        pct = min(100, round(100.0 * done / max(target, 1), 1))
-        cards.append(
-            {
-                "id": sid,
-                "label": base.get("label"),
-                "unit": base.get("unit"),
-                "weekly_target": target,
-                "this_week": done,
-                "percent": pct,
-                "why": base.get("why"),
-                "icon": base.get("icon"),
-                "on_track": done >= target * 0.7,
-            }
-        )
-
-    # Daily stacked totals for chart (sum of selected activity minutes/sessions)
-    by_day: Dict[str, float] = {}
-    for e in logs:
-        if str(e.get("activity_id") or "") not in selected:
-            continue
-        d = str(e.get("date") or "")[:10]
-        by_day[d] = by_day.get(d, 0) + float(e.get("value") or 0)
-    chart = [{"date": k, "value": round(v, 1)} for k, v in sorted(by_day.items())]
-
-    story = (
-        "This week vs your targets — what you logged is what the graph shows. "
-        "Hit the plan and activity together for stronger engagement with your goals."
-        if cards
-        else "Pick 1–3 activities and log a few sessions to unlock your progress graph."
-    )
-
-    return {
-        "cards": cards,
-        "series": series,
-        "chart": chart,
-        "week_start": week_start.isoformat(),
-        "week_end": week_end.isoformat(),
-        "story": story,
-        "selected_ids": selected,
-    }
+    # Prefer trainer progress as the engagement story
+    return trainer_progress(current_user, days=days)
