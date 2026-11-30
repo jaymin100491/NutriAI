@@ -7,6 +7,7 @@ import '../../../core/network/dio_client.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../widgets/craft/craft.dart';
 
+/// Production Trainer surface — daily high-density session + check-in + progression.
 class ActivityScreen extends ConsumerStatefulWidget {
   const ActivityScreen({super.key});
 
@@ -15,24 +16,23 @@ class ActivityScreen extends ConsumerStatefulWidget {
 }
 
 class _ActivityScreenState extends ConsumerState<ActivityScreen> {
-  Map<String, dynamic>? _targets;
+  Map<String, dynamic>? _today;
   Map<String, dynamic>? _progress;
+  Map<String, dynamic>? _options;
   bool _loading = true;
   String? _error;
-  final _logControllers = <String, TextEditingController>{};
+  bool _saving = false;
+
+  // Setup draft
+  String _equipment = 'none';
+  int _minutes = 20;
+  String _experience = 'beginner';
+  final Set<String> _limitations = {'none'};
 
   @override
   void initState() {
     super.initState();
     Future.microtask(_load);
-  }
-
-  @override
-  void dispose() {
-    for (final c in _logControllers.values) {
-      c.dispose();
-    }
-    super.dispose();
   }
 
   Future<void> _load() async {
@@ -42,95 +42,103 @@ class _ActivityScreenState extends ConsumerState<ActivityScreen> {
     });
     try {
       final dio = ref.read(dioClientProvider).dio;
-      final targets = await dio.get(ApiConstants.activityTargets);
-      final progress = await dio.get(ApiConstants.activityProgress);
+      final today = await dio.get(ApiConstants.trainerToday);
+      final progress = await dio.get(ApiConstants.trainerProgress);
+      final options = await dio.get(ApiConstants.trainerOptions);
       if (!mounted) return;
+      final todayMap = Map<String, dynamic>.from(today.data as Map);
+      final profile = Map<String, dynamic>.from((todayMap['profile'] as Map?) ?? {});
       setState(() {
-        _targets = Map<String, dynamic>.from(targets.data as Map);
+        _today = todayMap;
         _progress = Map<String, dynamic>.from(progress.data as Map);
+        _options = Map<String, dynamic>.from(options.data as Map);
+        _equipment = (profile['equipment'] ?? 'none').toString();
+        _minutes = (profile['minutes_available'] as num?)?.toInt() ?? 20;
+        _experience = (profile['experience'] ?? 'beginner').toString();
+        final lim = ((profile['limitations'] as List?) ?? const [])
+            .map((e) => e.toString())
+            .toSet();
+        _limitations
+          ..clear()
+          ..addAll(lim.isEmpty ? {'none'} : lim);
         _loading = false;
       });
-    } catch (e) {
+    } catch (_) {
       if (!mounted) return;
       setState(() {
         _loading = false;
-        _error = 'Could not load activity. Pull to retry.';
+        _error = 'Could not load your trainer. Pull to retry.';
       });
     }
   }
 
-  Future<void> _toggleActivity(String id, bool selected) async {
-    final current = List<String>.from((_targets?['selected_ids'] as List?) ?? []);
-    if (selected) {
-      if (!current.contains(id) && current.length < 4) current.add(id);
-    } else {
-      current.remove(id);
-    }
+  Future<void> _saveSetup() async {
+    setState(() => _saving = true);
     try {
       final dio = ref.read(dioClientProvider).dio;
+      final lim = _limitations.contains('none')
+          ? <String>[]
+          : _limitations.where((e) => e != 'none').toList();
       final res = await dio.put(
-        ApiConstants.activityTargets,
-        data: {'selected_ids': current},
+        ApiConstants.trainerSetup,
+        data: {
+          'equipment': _equipment,
+          'minutes_available': _minutes,
+          'experience': _experience,
+          'limitations': lim,
+        },
       );
       if (!mounted) return;
-      setState(() => _targets = Map<String, dynamic>.from(res.data as Map));
+      setState(() {
+        _today = Map<String, dynamic>.from(res.data as Map);
+        _saving = false;
+      });
       await _load();
     } catch (_) {
       if (!mounted) return;
+      setState(() => _saving = false);
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Could not update activity targets')),
+        const SnackBar(content: Text('Could not save training setup')),
       );
     }
   }
 
-  Future<void> _log(String activityId, String unit) async {
-    final controller = _logControllers.putIfAbsent(activityId, TextEditingController.new);
-    final raw = controller.text.trim();
-    final value = double.tryParse(raw);
-    if (value == null || value <= 0) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Enter $unit to log')),
-      );
-      return;
-    }
+  Future<void> _checkIn(String status) async {
+    setState(() => _saving = true);
     try {
       final dio = ref.read(dioClientProvider).dio;
-      await dio.post(
-        ApiConstants.activityLog,
-        data: {'activity_id': activityId, 'value': value},
+      final res = await dio.post(
+        ApiConstants.trainerCheckIn,
+        data: {'status': status},
       );
-      controller.clear();
-      await _load();
       if (!mounted) return;
+      final data = Map<String, dynamic>.from(res.data as Map);
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Logged — graph updated')),
+        SnackBar(content: Text(data['message']?.toString() ?? 'Logged')),
       );
+      setState(() => _saving = false);
+      await _load();
     } catch (_) {
       if (!mounted) return;
+      setState(() => _saving = false);
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Could not log activity')),
+        const SnackBar(content: Text('Could not save check-in')),
       );
-    }
-  }
-
-  IconData _iconFor(String? name) {
-    switch (name) {
-      case 'fitness_center':
-        return Icons.fitness_center_rounded;
-      case 'favorite':
-        return Icons.favorite_outline_rounded;
-      case 'self_improvement':
-        return Icons.self_improvement_rounded;
-      default:
-        return Icons.directions_walk_rounded;
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final catalog = (_targets?['catalog'] as List? ?? []).whereType<Map>().toList();
-    final selected = List<String>.from((_targets?['selected_ids'] as List?) ?? []);
-    final cards = (_progress?['cards'] as List? ?? []).whereType<Map>().toList();
+    final setupComplete = _today?['setup_complete'] == true;
+    final session = _today?['session'] is Map
+        ? Map<String, dynamic>.from(_today!['session'] as Map)
+        : null;
+    final profile = _today?['profile'] is Map
+        ? Map<String, dynamic>.from(_today!['profile'] as Map)
+        : <String, dynamic>{};
+    final stats = _progress?['stats'] is Map
+        ? Map<String, dynamic>.from(_progress!['stats'] as Map)
+        : <String, dynamic>{};
     final chart = (_progress?['chart'] as List? ?? []).whereType<Map>().toList();
     final story = _progress?['story']?.toString() ?? '';
 
@@ -138,7 +146,7 @@ class _ActivityScreenState extends ConsumerState<ActivityScreen> {
       backgroundColor: AppTheme.backgroundColor,
       appBar: AppBar(
         title: Text(
-          'Activity',
+          'Trainer',
           style: GoogleFonts.plusJakartaSans(fontWeight: FontWeight.w800, fontSize: 22),
         ),
         actions: [
@@ -152,182 +160,487 @@ class _ActivityScreenState extends ConsumerState<ActivityScreen> {
               : RefreshIndicator(
                   onRefresh: _load,
                   child: ListView(
-                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 36),
                     children: [
                       TrustBanner(
                         verified: true,
-                        title: 'Move with your nutrition plan',
+                        title: 'Your NutriAI Trainer',
                         subtitle:
-                            'Pick what you’ll track. Log sessions. See target vs result — a clear story for engagement and outcomes.',
-                        sources: const ['you decide targets', 'graphs use only what you log'],
+                            'High-density sessions — few moves, progressive overload, daily check-ins. '
+                            'Nutrition goals stay on Profile; here we only need equipment, time, and limits.',
+                        sources: const [
+                          'lab-aware intensity',
+                          'starts easy · adapts from check-ins',
+                        ],
                       ).craftIn(),
+                      const SizedBox(height: 14),
+                      _buildStatsRow(profile, stats).craftIn(delayMs: 30),
+                      const SizedBox(height: 18),
+                      if (!setupComplete) ...[
+                        _buildSetupCard().craftIn(delayMs: 50),
+                      ] else if (session != null) ...[
+                        _buildSessionCard(session).craftIn(delayMs: 50),
+                        const SizedBox(height: 14),
+                        _buildCheckIn(session).craftIn(delayMs: 80),
+                        const SizedBox(height: 8),
+                        TextButton(
+                          onPressed: _saving ? null : () => setState(() {
+                            // Allow editing setup without leaving tab
+                            _today = {
+                              ...?_today,
+                              'setup_complete': false,
+                            };
+                          }),
+                          child: const Text('Edit training setup'),
+                        ),
+                      ],
                       const SizedBox(height: 18),
                       CraftSectionHeader(
-                        title: 'Choose activities',
-                        subtitle: 'Select up to 4 focuses for this week',
-                      ).craftIn(delayMs: 40),
-                      const SizedBox(height: 10),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: catalog.map((a) {
-                          final id = a['id']?.toString() ?? '';
-                          final on = selected.contains(id);
-                          return FilterChip(
-                            selected: on,
-                            label: Text(a['label']?.toString() ?? id),
-                            avatar: Icon(_iconFor(a['icon']?.toString()), size: 16),
-                            onSelected: (v) => _toggleActivity(id, v),
-                          );
-                        }).toList(),
-                      ).craftIn(delayMs: 60),
-                      const SizedBox(height: 22),
-                      CraftSectionHeader(
-                        title: 'This week vs target',
+                        title: 'Adherence',
                         subtitle: story,
-                      ).craftIn(delayMs: 80),
+                      ).craftIn(delayMs: 110),
                       const SizedBox(height: 12),
-                      ...cards.asMap().entries.map((e) {
-                        final c = e.value;
-                        final id = c['id']?.toString() ?? '';
-                        final pct = (c['percent'] as num?)?.toDouble() ?? 0;
-                        final controller =
-                            _logControllers.putIfAbsent(id, TextEditingController.new);
-                        return Container(
-                          margin: const EdgeInsets.only(bottom: 12),
-                          padding: const EdgeInsets.all(16),
-                          decoration: BoxDecoration(
-                            color: Colors.white,
-                            borderRadius: BorderRadius.circular(18),
-                            border: Border.all(color: AppTheme.borderSubtle),
-                          ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                children: [
-                                  Icon(_iconFor(c['icon']?.toString()), color: AppTheme.primaryColor),
-                                  const SizedBox(width: 8),
-                                  Expanded(
-                                    child: Text(
-                                      c['label']?.toString() ?? id,
-                                      style: GoogleFonts.plusJakartaSans(
-                                        fontWeight: FontWeight.w800,
-                                        fontSize: 16,
-                                      ),
-                                    ),
-                                  ),
-                                  Text(
-                                    '${c['this_week']} / ${c['weekly_target']} ${c['unit']}',
-                                    style: GoogleFonts.plusJakartaSans(
-                                      fontWeight: FontWeight.w700,
-                                      color: AppTheme.primaryColor,
-                                      fontSize: 13,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                              const SizedBox(height: 8),
-                              Text(
-                                c['why']?.toString() ?? '',
-                                style: GoogleFonts.plusJakartaSans(
-                                  fontSize: 12.5,
-                                  color: AppTheme.textSecondaryColor,
-                                  height: 1.35,
-                                ),
-                              ),
-                              const SizedBox(height: 10),
-                              ClipRRect(
-                                borderRadius: BorderRadius.circular(8),
-                                child: LinearProgressIndicator(
-                                  value: (pct / 100).clamp(0.0, 1.0),
-                                  minHeight: 8,
-                                  backgroundColor: AppTheme.chipBg,
-                                  color: (c['on_track'] == true)
-                                      ? AppTheme.successColor
-                                      : AppTheme.primaryColor,
-                                ),
-                              ),
-                              const SizedBox(height: 12),
-                              Row(
-                                children: [
-                                  Expanded(
-                                    child: TextField(
-                                      controller: controller,
-                                      keyboardType: TextInputType.number,
-                                      decoration: InputDecoration(
-                                        hintText: 'Log ${c['unit']}',
-                                        isDense: true,
-                                        border: OutlineInputBorder(
-                                          borderRadius: BorderRadius.circular(12),
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                  const SizedBox(width: 8),
-                                  FilledButton(
-                                    onPressed: () => _log(id, c['unit']?.toString() ?? 'value'),
-                                    child: const Text('Log'),
-                                  ),
-                                ],
-                              ),
-                            ],
-                          ),
-                        ).craftIn(delayMs: 100 + e.key * 40);
-                      }),
-                      const SizedBox(height: 8),
-                      CraftSectionHeader(
-                        title: 'Activity trend',
-                        subtitle: 'What you logged over recent days',
-                      ).craftIn(delayMs: 160),
-                      const SizedBox(height: 12),
-                      Container(
-                        height: 220,
-                        padding: const EdgeInsets.fromLTRB(12, 16, 16, 8),
-                        decoration: BoxDecoration(
-                          color: Colors.white,
-                          borderRadius: BorderRadius.circular(18),
-                          border: Border.all(color: AppTheme.borderSubtle),
-                        ),
-                        child: chart.length < 2
-                            ? Center(
-                                child: Text(
-                                  'Log a few sessions to unlock your graph.',
-                                  style: GoogleFonts.plusJakartaSans(
-                                    color: AppTheme.textSecondaryColor,
-                                  ),
-                                ),
-                              )
-                            : LineChart(
-                                LineChartData(
-                                  gridData: const FlGridData(show: false),
-                                  titlesData: const FlTitlesData(show: false),
-                                  borderData: FlBorderData(show: false),
-                                  lineBarsData: [
-                                    LineChartBarData(
-                                      spots: [
-                                        for (var i = 0; i < chart.length; i++)
-                                          FlSpot(
-                                            i.toDouble(),
-                                            (chart[i]['value'] as num?)?.toDouble() ?? 0,
-                                          ),
-                                      ],
-                                      isCurved: true,
-                                      color: AppTheme.primaryColor,
-                                      barWidth: 3,
-                                      dotData: const FlDotData(show: true),
-                                      belowBarData: BarAreaData(
-                                        show: true,
-                                        color: AppTheme.primaryColor.withValues(alpha: 0.12),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                      ).craftIn(delayMs: 180),
+                      _buildChart(chart).craftIn(delayMs: 130),
                     ],
                   ),
                 ),
+    );
+  }
+
+  Widget _buildStatsRow(Map<String, dynamic> profile, Map<String, dynamic> stats) {
+    final items = [
+      ('Phase', '${profile['phase'] ?? stats['phase'] ?? 1}'),
+      ('Streak', '${stats['streak'] ?? profile['adherence_streak'] ?? 0}d'),
+      ('Adherence', '${(stats['adherence_percent'] as num?)?.toStringAsFixed(0) ?? '—'}%'),
+    ];
+    return Row(
+      children: items.map((e) {
+        return Expanded(
+          child: Container(
+            margin: const EdgeInsets.only(right: 8),
+            padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 10),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: AppTheme.borderSubtle),
+            ),
+            child: Column(
+              children: [
+                Text(
+                  e.$1,
+                  style: GoogleFonts.plusJakartaSans(
+                    fontSize: 11,
+                    color: AppTheme.textSecondaryColor,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  e.$2,
+                  style: GoogleFonts.plusJakartaSans(
+                    fontWeight: FontWeight.w800,
+                    fontSize: 16,
+                    color: AppTheme.primaryColor,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      }).toList(),
+    );
+  }
+
+  Widget _buildSetupCard() {
+    final equipment = (_options?['equipment'] as List? ?? []).whereType<Map>().toList();
+    final minutes = (_options?['minutes'] as List? ?? [10, 15, 20, 30, 45]);
+    final experience = (_options?['experience'] as List? ?? []).whereType<Map>().toList();
+    final limitations = (_options?['limitations'] as List? ?? []).whereType<Map>().toList();
+    final note = _options?['note']?.toString() ?? '';
+
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: AppTheme.borderSubtle),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Training setup',
+            style: GoogleFonts.plusJakartaSans(fontWeight: FontWeight.w800, fontSize: 17),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            note,
+            style: GoogleFonts.plusJakartaSans(
+              fontSize: 12.5,
+              height: 1.35,
+              color: AppTheme.textSecondaryColor,
+            ),
+          ),
+          const SizedBox(height: 14),
+          Text('Equipment', style: _labelStyle()),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: equipment.map((e) {
+              final id = e['id']?.toString() ?? '';
+              return ChoiceChip(
+                label: Text(e['label']?.toString() ?? id),
+                selected: _equipment == id,
+                onSelected: (_) => setState(() => _equipment = id),
+              );
+            }).toList(),
+          ),
+          const SizedBox(height: 14),
+          Text('Minutes available', style: _labelStyle()),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            children: minutes.map((m) {
+              final v = (m as num).toInt();
+              return ChoiceChip(
+                label: Text('$v min'),
+                selected: _minutes == v,
+                onSelected: (_) => setState(() => _minutes = v),
+              );
+            }).toList(),
+          ),
+          const SizedBox(height: 14),
+          Text('Experience', style: _labelStyle()),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: experience.map((e) {
+              final id = e['id']?.toString() ?? '';
+              return ChoiceChip(
+                label: Text(e['label']?.toString() ?? id),
+                selected: _experience == id,
+                onSelected: (_) => setState(() => _experience = id),
+              );
+            }).toList(),
+          ),
+          const SizedBox(height: 14),
+          Text('Limitations', style: _labelStyle()),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: limitations.map((e) {
+              final id = e['id']?.toString() ?? '';
+              final selected = _limitations.contains(id);
+              return FilterChip(
+                label: Text(e['label']?.toString() ?? id),
+                selected: selected,
+                onSelected: (on) {
+                  setState(() {
+                    if (id == 'none') {
+                      _limitations
+                        ..clear()
+                        ..add('none');
+                    } else {
+                      _limitations.remove('none');
+                      if (on) {
+                        _limitations.add(id);
+                      } else {
+                        _limitations.remove(id);
+                      }
+                      if (_limitations.isEmpty) _limitations.add('none');
+                    }
+                  });
+                },
+              );
+            }).toList(),
+          ),
+          const SizedBox(height: 16),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton(
+              onPressed: _saving ? null : _saveSetup,
+              child: _saving
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                    )
+                  : const Text('Build today’s session'),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  TextStyle _labelStyle() => GoogleFonts.plusJakartaSans(
+        fontWeight: FontWeight.w700,
+        fontSize: 13,
+      );
+
+  Widget _buildSessionCard(Map<String, dynamic> session) {
+    final blocks = (session['blocks'] as List? ?? []).whereType<Map>().toList();
+    final safety = (session['safety_notes'] as List? ?? []).map((e) => e.toString()).toList();
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: AppTheme.borderSubtle),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            session['title']?.toString() ?? 'Today’s session',
+            style: GoogleFonts.plusJakartaSans(fontWeight: FontWeight.w800, fontSize: 18),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            session['intent']?.toString() ?? '',
+            style: GoogleFonts.plusJakartaSans(
+              fontSize: 12.5,
+              color: AppTheme.textSecondaryColor,
+              height: 1.35,
+            ),
+          ),
+          if ((session['coach_note']?.toString() ?? '').isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: AppTheme.chipBg,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Text(
+                session['coach_note'].toString(),
+                style: GoogleFonts.plusJakartaSans(
+                  fontSize: 13,
+                  height: 1.4,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ],
+          if (safety.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            ...safety.map(
+              (n) => Padding(
+                padding: const EdgeInsets.only(bottom: 4),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Icon(Icons.health_and_safety_outlined, size: 16, color: AppTheme.primaryColor),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        n,
+                        style: GoogleFonts.plusJakartaSans(fontSize: 12.5, height: 1.35),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+          const SizedBox(height: 14),
+          ...blocks.asMap().entries.map((e) {
+            final b = e.value;
+            final cues = (b['cues'] as List? ?? []).map((c) => c.toString()).toList();
+            return Container(
+              width: double.infinity,
+              margin: const EdgeInsets.only(bottom: 10),
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: AppTheme.borderSubtle),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Container(
+                        width: 26,
+                        height: 26,
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: AppTheme.chipBg,
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          '${e.key + 1}',
+                          style: GoogleFonts.plusJakartaSans(
+                            fontWeight: FontWeight.w800,
+                            color: AppTheme.primaryColor,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          b['name']?.toString() ?? 'Movement',
+                          style: GoogleFonts.plusJakartaSans(
+                            fontWeight: FontWeight.w800,
+                            fontSize: 15,
+                          ),
+                        ),
+                      ),
+                      ProvenanceChip(label: b['focus']?.toString() ?? 'work'),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    '${b['prescription']} · tempo ${b['tempo']} · rest ${b['rest_sec']}s',
+                    style: GoogleFonts.plusJakartaSans(
+                      fontWeight: FontWeight.w700,
+                      fontSize: 13,
+                      color: AppTheme.primaryColor,
+                    ),
+                  ),
+                  if ((b['why_for_you']?.toString() ?? '').isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      'Why for you: ${b['why_for_you']}',
+                      style: GoogleFonts.plusJakartaSans(
+                        fontSize: 12.5,
+                        height: 1.35,
+                        color: AppTheme.textSecondaryColor,
+                      ),
+                    ),
+                  ],
+                  if (cues.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    ...cues.map(
+                      (c) => Padding(
+                        padding: const EdgeInsets.only(bottom: 2),
+                        child: Text(
+                          '• $c',
+                          style: GoogleFonts.plusJakartaSans(fontSize: 12.5, height: 1.35),
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            );
+          }),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCheckIn(Map<String, dynamic> session) {
+    final existing = session['check_in'] is Map
+        ? Map<String, dynamic>.from(session['check_in'] as Map)
+        : null;
+    if (existing != null) {
+      final status = existing['status']?.toString() ?? '';
+      return Container(
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: AppTheme.successColor.withValues(alpha: 0.08),
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: AppTheme.borderSubtle),
+        ),
+        child: Row(
+          children: [
+            const Icon(Icons.check_circle, color: AppTheme.successColor),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                'Today checked in as ${status[0].toUpperCase()}${status.substring(1)}. Tomorrow already adapts from this.',
+                style: GoogleFonts.plusJakartaSans(fontWeight: FontWeight.w600, height: 1.35),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        CraftSectionHeader(
+          title: 'Daily check-in',
+          subtitle: 'This is how the trainer progresses you — honestly.',
+        ),
+        const SizedBox(height: 10),
+        Row(
+          children: [
+            Expanded(
+              child: FilledButton(
+                onPressed: _saving ? null : () => _checkIn('done'),
+                child: const Text('Done'),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: OutlinedButton(
+                onPressed: _saving ? null : () => _checkIn('partial'),
+                child: const Text('Partial'),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: OutlinedButton(
+                onPressed: _saving ? null : () => _checkIn('skipped'),
+                child: const Text('Skipped'),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildChart(List<Map> chart) {
+    return Container(
+      height: 200,
+      padding: const EdgeInsets.fromLTRB(12, 16, 16, 8),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: AppTheme.borderSubtle),
+      ),
+      child: chart.length < 2
+          ? Center(
+              child: Text(
+                'Complete a few check-ins to unlock your adherence graph.',
+                textAlign: TextAlign.center,
+                style: GoogleFonts.plusJakartaSans(color: AppTheme.textSecondaryColor),
+              ),
+            )
+          : LineChart(
+              LineChartData(
+                minY: 0,
+                maxY: 1.05,
+                gridData: const FlGridData(show: false),
+                titlesData: const FlTitlesData(show: false),
+                borderData: FlBorderData(show: false),
+                lineBarsData: [
+                  LineChartBarData(
+                    spots: [
+                      for (var i = 0; i < chart.length; i++)
+                        FlSpot(
+                          i.toDouble(),
+                          (chart[i]['value'] as num?)?.toDouble() ?? 0,
+                        ),
+                    ],
+                    isCurved: true,
+                    color: AppTheme.primaryColor,
+                    barWidth: 3,
+                    dotData: const FlDotData(show: true),
+                    belowBarData: BarAreaData(
+                      show: true,
+                      color: AppTheme.primaryColor.withValues(alpha: 0.12),
+                    ),
+                  ),
+                ],
+              ),
+            ),
     );
   }
 }
