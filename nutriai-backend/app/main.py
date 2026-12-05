@@ -3,6 +3,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 import logging
+import threading
 import time
 
 from app.api.v1.router import api_router
@@ -12,10 +13,12 @@ from app.db.database import init_db
 logging.basicConfig(level=logging.INFO if not settings.DEBUG else logging.DEBUG)
 logger = logging.getLogger("nutriai")
 
+APP_VERSION = "2.0.1"
+
 app = FastAPI(
     title="NutriAI API",
     description="AI-Powered Personalized Dietitian — lab-result nutrition coaching",
-    version="2.0.0",
+    version=APP_VERSION,
     docs_url="/api/docs",
     redoc_url="/api/redoc",
 )
@@ -75,12 +78,11 @@ async def global_exception_handler(request: Request, exc: Exception):
 app.include_router(api_router, prefix=settings.API_V1_PREFIX)
 
 
-@app.on_event("startup")
-async def startup():
-    init_db()
-    from app.services.recipe_catalog import reset_recipe_catalog
-
-    reset_recipe_catalog()
+def _run_background_seed() -> None:
+    """
+    Heavy demo/cohort seeding must not block Render's health check.
+    Free-tier deploys fail when startup exceeds the deploy health window.
+    """
     from app.db.database import SessionLocal
     from app.db import repository as repo
     from app.core.security import get_password_hash
@@ -88,43 +90,65 @@ async def startup():
     db = SessionLocal()
     try:
         if settings.DEMO_MODE:
-            from app.db.seed_demo import seed_demo_workspace, seed_pitch_demo_user
+            try:
+                from app.db.seed_demo import seed_demo_workspace, seed_pitch_demo_user
 
-            seed_demo_workspace(db)
-            logger.info("Demo workspace seeded (jaymin@nutriai.app)")
-            seed_pitch_demo_user(db)
-            logger.info("Pitch demo user ready (jayminp@nutriai.app) — upload labs at first login")
+                seed_demo_workspace(db)
+                logger.info("Demo workspace seeded (jaymin@nutriai.app)")
+                seed_pitch_demo_user(db)
+                logger.info("Pitch demo user ready (jayminp@nutriai.app)")
+            except Exception:
+                logger.exception("Demo seed failed (non-fatal)")
 
         if settings.DEMO_MODE and settings.SEED_DEMO_COHORT:
-            from app.db.seed_cohort import seed_demo_cohort
+            try:
+                from app.db.seed_cohort import seed_demo_cohort
 
-            result = seed_demo_cohort(db, force=False)
-            logger.info(
-                "Demo cohort: seeded=%s users=%s retest=%s",
-                result.get("seeded"),
-                result.get("users"),
-                result.get("retest_ready"),
-            )
+                result = seed_demo_cohort(db, force=False)
+                logger.info(
+                    "Demo cohort: seeded=%s users=%s retest=%s",
+                    result.get("seeded"),
+                    result.get("users"),
+                    result.get("retest_ready"),
+                )
+            except Exception:
+                logger.exception("Cohort seed failed (non-fatal)")
 
-        # Ensure production admin account exists
-        admin = repo.get_user_by_email(db, "admin@nutriai.app")
-        if not admin:
-            admin = repo.create_password_user(
-                db,
-                email="admin@nutriai.app",
-                password_hash=get_password_hash("admin123"),
-                first_name="NutriAI",
-                last_name="Admin",
-            )
-        admin.role = "admin"
-        admin.is_active = True
-        db.commit()
-        logger.info("Admin ready (admin@nutriai.app)")
+        try:
+            admin = repo.get_user_by_email(db, "admin@nutriai.app")
+            if not admin:
+                admin = repo.create_password_user(
+                    db,
+                    email="admin@nutriai.app",
+                    password_hash=get_password_hash("admin123"),
+                    first_name="NutriAI",
+                    last_name="Admin",
+                )
+            admin.role = "admin"
+            admin.is_active = True
+            db.commit()
+            logger.info("Admin ready (admin@nutriai.app)")
+        except Exception:
+            logger.exception("Admin bootstrap failed (non-fatal)")
     finally:
         db.close()
 
+
+@app.on_event("startup")
+async def startup():
+    # Fast path — tables + catalog only so /health passes Render deploy checks
+    init_db()
+    try:
+        from app.services.recipe_catalog import reset_recipe_catalog
+
+        reset_recipe_catalog()
+    except Exception:
+        logger.exception("Recipe catalog reset failed (non-fatal)")
+
+    threading.Thread(target=_run_background_seed, name="nutriai-seed", daemon=True).start()
     logger.info(
-        "NutriAI started — env=%s mock_labs=%s demo_mode=%s cohort=%s",
+        "NutriAI started v%s — env=%s mock_labs=%s demo_mode=%s cohort=%s (seed=background)",
+        APP_VERSION,
         settings.ENVIRONMENT,
         settings.LABCORP_USE_MOCK,
         settings.DEMO_MODE,
@@ -136,7 +160,7 @@ async def startup():
 async def root():
     return {
         "message": "NutriAI API",
-        "version": "2.0.0",
+        "version": APP_VERSION,
         "docs": "/api/docs",
         "environment": settings.ENVIRONMENT,
         "labcorp_mock": settings.LABCORP_USE_MOCK,
@@ -158,11 +182,13 @@ async def health_check():
         "status": "healthy" if db_ok else "degraded",
         "database": "connected" if db_ok else "error",
         "environment": settings.ENVIRONMENT,
-        "version": "2.0.0",
+        "version": APP_VERSION,
     }
 
 
 if __name__ == "__main__":
+    import os
     import uvicorn
 
-    uvicorn.run("app.main:app", host="0.0.0.0", port=8000, reload=settings.DEBUG)
+    port = int(os.environ.get("PORT", "8000"))
+    uvicorn.run("app.main:app", host="0.0.0.0", port=port, reload=settings.DEBUG)
