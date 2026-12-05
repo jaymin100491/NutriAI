@@ -5,7 +5,7 @@ import '../../../core/constants/api_constants.dart';
 import '../../../core/network/dio_client.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../widgets/craft/craft.dart';
-import '../main_navigation_screen.dart';
+import 'diet_profile_setup_screen.dart';
 
 /// Post-lab demographics so BMR/TDEE uses real sex, age, and activity.
 class DemographicsOnboardingScreen extends ConsumerStatefulWidget {
@@ -62,7 +62,7 @@ class _DemographicsOnboardingScreenState
       );
       if (!mounted) return;
       Navigator.of(context).pushReplacement(
-        MaterialPageRoute(builder: (_) => const MainNavigationScreen()),
+        MaterialPageRoute(builder: (_) => const DietProfileSetupScreen()),
       );
     } catch (e) {
       if (!mounted) return;

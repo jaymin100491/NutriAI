@@ -43,6 +43,8 @@ class DietPlan extends Equatable {
   final ShoppingList shoppingList;
   final String? aiRationale;
   final Map<String, dynamic>? nutritionEngine;
+  final bool profileLocked;
+  final Map<String, dynamic>? profileStatus;
 
   const DietPlan({
     required this.id,
@@ -58,6 +60,8 @@ class DietPlan extends Equatable {
     required this.shoppingList,
     this.aiRationale,
     this.nutritionEngine,
+    this.profileLocked = false,
+    this.profileStatus,
   });
 
   factory DietPlan.fromJson(Map<String, dynamic> json) {
@@ -92,11 +96,15 @@ class DietPlan extends Equatable {
       nutritionEngine: json['nutrition_engine'] is Map
           ? _asMap(json['nutrition_engine'])
           : null,
+      profileLocked: json['profile_locked'] == true || json['plan_type'] == 'locked',
+      profileStatus: json['profile_status'] is Map
+          ? _asMap(json['profile_status'])
+          : null,
     );
   }
 
   @override
-  List<Object?> get props => [id, userId, title, startDate, endDate];
+  List<Object?> get props => [id, userId, title, startDate, endDate, profileLocked];
 }
 
 class MacroTargets extends Equatable {

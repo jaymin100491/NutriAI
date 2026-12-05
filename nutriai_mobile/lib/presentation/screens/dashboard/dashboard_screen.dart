@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:google_fonts/google_fonts.dart';
+import '../../../core/constants/api_constants.dart';
+import '../../../core/network/dio_client.dart';
 import '../../providers/auth_provider.dart';
 import '../../providers/diet_plan_provider.dart';
 import '../../providers/goal_provider.dart';
@@ -8,9 +10,11 @@ import '../../providers/lab_result_provider.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../data/models/lab_result_model.dart';
 import '../../widgets/craft/craft.dart';
+import '../../widgets/profile_incomplete_banner.dart';
 import '../main_navigation_screen.dart';
 import '../goals/goals_screen.dart';
 import '../lab_results/lab_results_list_screen.dart';
+import '../onboarding/diet_profile_setup_screen.dart';
 import '../tracking/progress_screen.dart';
 
 class DashboardScreen extends ConsumerStatefulWidget {
@@ -21,10 +25,37 @@ class DashboardScreen extends ConsumerStatefulWidget {
 }
 
 class _DashboardScreenState extends ConsumerState<DashboardScreen> {
+  Map<String, dynamic>? _profileStatus;
+  Map<String, dynamic>? _trainerNextStep;
+
   @override
   void initState() {
     super.initState();
-    Future.microtask(() => ref.read(dietPlanNotifierProvider.notifier).loadCurrentDietPlan());
+    Future.microtask(() {
+      ref.read(dietPlanNotifierProvider.notifier).loadCurrentDietPlan();
+      _loadCoachingNudges();
+    });
+  }
+
+  Future<void> _loadCoachingNudges() async {
+    try {
+      final dio = ref.read(dioClientProvider).dio;
+      final prefs = await dio.get(ApiConstants.dietPlanPreferences);
+      final trainer = await dio.get(ApiConstants.trainerToday);
+      if (!mounted) return;
+      final prefsMap = Map<String, dynamic>.from(prefs.data as Map);
+      final trainerMap = Map<String, dynamic>.from(trainer.data as Map);
+      setState(() {
+        _profileStatus = prefsMap['profile_status'] is Map
+            ? Map<String, dynamic>.from(prefsMap['profile_status'] as Map)
+            : null;
+        _trainerNextStep = trainerMap['next_step'] is Map
+            ? Map<String, dynamic>.from(trainerMap['next_step'] as Map)
+            : null;
+      });
+    } catch (_) {
+      // Soft UX — ignore nudge load failures
+    }
   }
 
   String _greeting() {
@@ -51,6 +82,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
             ref.invalidate(latestLabResultProvider);
             ref.invalidate(healthGoalsProvider);
             await ref.read(dietPlanNotifierProvider.notifier).loadCurrentDietPlan();
+            await _loadCoachingNudges();
           },
           child: CustomScrollView(
             physics: const AlwaysScrollableScrollPhysics(),
@@ -113,6 +145,33 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                       loading: () => const CraftShimmer(height: 140),
                       error: (_, __) => _HealthHero(lab: null, goals: goalsAsync.valueOrNull),
                     ),
+                    if (_profileStatus != null && _profileStatus!['complete'] != true) ...[
+                      const SizedBox(height: 14),
+                      ProfileIncompleteBanner(
+                        status: _profileStatus!,
+                        onContinue: () {
+                          Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (_) => const DietProfileSetupScreen(allowSkipToHome: true),
+                            ),
+                          ).then((_) => _loadCoachingNudges());
+                        },
+                      ).craftIn(delayMs: 30),
+                    ],
+                    if (_trainerNextStep != null) ...[
+                      const SizedBox(height: 14),
+                      TrainerNextStepBanner(
+                        nextStep: _trainerNextStep!,
+                        onOpen: () => MainNavController.switchToTab(context, 2),
+                        onDismiss: () async {
+                          try {
+                            await ref.read(dioClientProvider).dio.post(ApiConstants.trainerNextStepAck);
+                          } catch (_) {}
+                          if (mounted) setState(() => _trainerNextStep = null);
+                        },
+                      ).craftIn(delayMs: 40),
+                    ],
                     const SizedBox(height: 14),
                     _CoachBanner(onTap: () => MainNavController.switchToTab(context, 3))
                         .craftIn(delayMs: 50),

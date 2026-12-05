@@ -683,6 +683,8 @@ def get_or_create_today_session(
     profile = build_trainer_profile(user, prefs, goals, lab_results)
     today = date.today().isoformat()
 
+    next_step = compute_trainer_next_step(user, prefs)
+
     cached = prefs.get("trainer_today_session")
     if (
         not force_new
@@ -694,6 +696,7 @@ def get_or_create_today_session(
             "profile": profile,
             "session": cached,
             "setup_complete": profile["setup_complete"],
+            "next_step": next_step,
         }
 
     if not profile["setup_complete"]:
@@ -701,6 +704,7 @@ def get_or_create_today_session(
             "profile": profile,
             "session": None,
             "setup_complete": False,
+            "next_step": next_step,
             "message": "Complete a 30-second training setup so I can coach you properly.",
         }
 
@@ -711,6 +715,7 @@ def get_or_create_today_session(
         "profile": profile,
         "session": session,
         "setup_complete": True,
+        "next_step": next_step,
     }
 
 
@@ -794,6 +799,72 @@ def check_in_today(
     }
 
 
+def compute_trainer_next_step(user: Dict[str, Any], prefs: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
+    """
+    Soft next-step nudges:
+    - One-time trainer setup if incomplete
+    - Every ~12 days (10–15 window) suggest progression / setup review
+    """
+    user_id = int(user["id"])
+    prefs = prefs if prefs is not None else get_user_preferences(user_id)
+    setup = dict(prefs.get("trainer_setup") or {})
+
+    if not setup.get("complete"):
+        return {
+            "kind": "setup",
+            "title": "Set up your Trainer",
+            "body": "30 seconds — equipment, time available, and any limits. Then you get a real daily session.",
+            "cta": "Open Trainer",
+            "priority": "high",
+            "days_due": 0,
+        }
+
+    program_day = int(prefs.get("trainer_program_day") or 1)
+    phase = int(prefs.get("trainer_phase") or 1)
+    history = list(prefs.get("trainer_checkins") or [])
+    done_recent = sum(1 for h in history[-15:] if h.get("status") == "done")
+    last_nudge_day = int(prefs.get("trainer_next_step_at_day") or 0)
+
+    # Nudge every 12 program days (within 10–15 day coaching cadence)
+    due = program_day >= 12 and (program_day - last_nudge_day) >= 12
+    if not due:
+        return None
+
+    if done_recent >= 8 and phase < 4:
+        return {
+            "kind": "progress_phase",
+            "title": "Ready for the next coaching step?",
+            "body": (
+                f"You’ve been consistent on Phase {phase} for ~{program_day} days. "
+                "Tell me in Trainer if you want more volume — or keep building the habit."
+            ),
+            "cta": "Review Trainer",
+            "priority": "medium",
+            "days_due": program_day,
+            "suggested_phase": min(4, phase + 1),
+        }
+
+    minutes = int(setup.get("minutes_available") or 20)
+    return {
+        "kind": "review_setup",
+        "title": "Check your training setup",
+        "body": (
+            f"It’s been ~{program_day} days. Still {minutes} minutes with "
+            f"{setup.get('equipment') or 'bodyweight'}? Update anytime so sessions stay honest."
+        ),
+        "cta": "Update setup",
+        "priority": "low",
+        "days_due": program_day,
+    }
+
+
+def acknowledge_trainer_next_step(user_id: int) -> None:
+    prefs = get_user_preferences(user_id)
+    prefs["trainer_next_step_at_day"] = int(prefs.get("trainer_program_day") or 1)
+    prefs["trainer_next_step_ack_at"] = datetime.now(timezone.utc).isoformat()
+    set_user_preferences(user_id, prefs)
+
+
 def trainer_progress(user: Dict[str, Any], days: int = 28) -> Dict[str, Any]:
     prefs = get_user_preferences(user_id := int(user["id"]))
     history = list(prefs.get("trainer_checkins") or [])
@@ -816,6 +887,7 @@ def trainer_progress(user: Dict[str, Any], days: int = 28) -> Dict[str, Any]:
     skipped_n = sum(1 for h in recent if h.get("status") == "skipped")
     goals = get_goals_for_user(user_id, user) or []
     profile = build_trainer_profile(user, prefs, goals, None)
+    next_step = compute_trainer_next_step(user, prefs)
 
     adherence = 0.0
     logged = done_n + partial_n + skipped_n
@@ -834,6 +906,7 @@ def trainer_progress(user: Dict[str, Any], days: int = 28) -> Dict[str, Any]:
             "phase": profile.get("phase"),
             "program_day": profile.get("program_day"),
         },
+        "next_step": next_step,
         "story": (
             f"Phase {profile.get('phase')} coaching · {done_n} sessions completed in the last {days} days. "
             f"Adherence ≈ {adherence:.0f}%. Consistency beats intensity — this is what management-grade engagement looks like."

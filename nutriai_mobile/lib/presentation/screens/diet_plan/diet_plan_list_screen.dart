@@ -6,6 +6,8 @@ import '../../../core/theme/app_theme.dart';
 import '../../../data/models/diet_plan_model.dart';
 import '../../providers/diet_plan_provider.dart';
 import '../../widgets/craft/craft.dart';
+import '../../widgets/profile_incomplete_banner.dart';
+import '../onboarding/diet_profile_setup_screen.dart';
 import 'daily_meals_screen.dart';
 import 'diet_plan_history_screen.dart';
 import '../main_navigation_screen.dart';
@@ -90,29 +92,68 @@ class _DietPlanListScreenState extends ConsumerState<DietPlanListScreen> {
                       ctaLabel: 'Talk to Coach',
                       onCta: () => MainNavController.switchToTab(context, 3),
                     )
-                  : SingleChildScrollView(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          _buildScheduleBanner(dietPlanState.schedule).craftIn(),
-                          if (dietPlanState.isRegenerating ||
-                              (dietPlanState.regenMessage?.isNotEmpty ?? false))
-                            _buildRegenBanner(dietPlanState).craftIn(delayMs: 20),
-                          _buildPlanHeader(currentPlan).craftIn(delayMs: 40),
-                          _buildEngineTargetsCard(currentPlan).craftIn(delayMs: 80),
-                          _buildAiRationaleCard(currentPlan).craftIn(delayMs: 110),
-                          _buildMacroTargets(currentPlan).craftIn(delayMs: 140),
-                          _buildGoals(currentPlan).craftIn(delayMs: 160),
-                          _buildDaysList(currentPlan, dietPlanState).craftIn(delayMs: 180),
-                          const SizedBox(height: 88),
-                        ],
-                      ),
-                    ),
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: _showGeneratePlanDialog,
-        icon: const Icon(Icons.auto_awesome),
-        label: const Text('Rebuild week'),
-      ),
+                  : currentPlan.profileLocked
+                      ? ListView(
+                          padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
+                          children: [
+                            ProfileIncompleteBanner(
+                              status: currentPlan.profileStatus ??
+                                  {
+                                    'complete': false,
+                                    'percent': 40,
+                                    'missing': const ['Diet pattern', 'Cuisine preferences'],
+                                    'message': currentPlan.aiRationale ??
+                                        'Finish your coaching profile to unlock meal plans.',
+                                  },
+                              ctaLabel: 'Complete profile',
+                              onContinue: () {
+                                Navigator.push(
+                                  context,
+                                  MaterialPageRoute(
+                                    builder: (_) =>
+                                        const DietProfileSetupScreen(allowSkipToHome: true),
+                                  ),
+                                ).then((_) {
+                                  ref
+                                      .read(dietPlanNotifierProvider.notifier)
+                                      .loadCurrentDietPlan();
+                                });
+                              },
+                            ),
+                            const SizedBox(height: 18),
+                            CraftEmptyState(
+                              icon: Icons.lock_outline_rounded,
+                              title: 'Plans are waiting on you',
+                              body:
+                                  'Once diet + cuisine are set, we build an authentic Mon–Sun week — not a generic menu.',
+                            ),
+                          ],
+                        )
+                      : SingleChildScrollView(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              _buildScheduleBanner(dietPlanState.schedule).craftIn(),
+                              if (dietPlanState.isRegenerating ||
+                                  (dietPlanState.regenMessage?.isNotEmpty ?? false))
+                                _buildRegenBanner(dietPlanState).craftIn(delayMs: 20),
+                              _buildPlanHeader(currentPlan).craftIn(delayMs: 40),
+                              _buildEngineTargetsCard(currentPlan).craftIn(delayMs: 80),
+                              _buildAiRationaleCard(currentPlan).craftIn(delayMs: 110),
+                              _buildMacroTargets(currentPlan).craftIn(delayMs: 140),
+                              _buildGoals(currentPlan).craftIn(delayMs: 160),
+                              _buildDaysList(currentPlan, dietPlanState).craftIn(delayMs: 180),
+                              const SizedBox(height: 88),
+                            ],
+                          ),
+                        ),
+      floatingActionButton: (currentPlan?.profileLocked ?? false)
+          ? null
+          : FloatingActionButton.extended(
+              onPressed: _showGeneratePlanDialog,
+              icon: const Icon(Icons.auto_awesome),
+              label: const Text('Rebuild week'),
+            ),
     );
   }
 

@@ -130,3 +130,26 @@ class NutritionCalibrationRecord(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
+
+
+class LearnedMealRecord(Base):
+    """
+    AI-generated meals persisted into a shared catalog so the plan engine
+    strengthens over time (not one-shot JSON discarded with the week).
+    """
+
+    __tablename__ = "learned_meals"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    fingerprint: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    catalog_id: Mapped[int] = mapped_column(Integer, unique=True, index=True)
+    name: Mapped[str] = mapped_column(String(255))
+    meal_type: Mapped[str] = mapped_column(String(40), index=True)
+    cuisine_type: Mapped[str] = mapped_column(String(80), index=True)
+    dietary_preference: Mapped[str] = mapped_column(String(80), index=True)
+    source: Mapped[str] = mapped_column(String(40), default="ai_live")
+    created_by_user_id: Mapped[Optional[int]] = mapped_column(Integer, index=True)
+    use_count: Mapped[int] = mapped_column(Integer, default=1)
+    payload_json: Mapped[str] = mapped_column(Text, default="{}")
+    last_used_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

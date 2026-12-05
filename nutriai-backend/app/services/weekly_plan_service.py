@@ -150,6 +150,41 @@ def _recipe_matches_diet(recipe: Dict[str, Any], dietary: str) -> bool:
     return True
 
 
+def _learned_as_catalog_entries(
+    meal_type: str,
+    dietary: str,
+    cuisine_prefs: List[str],
+    *,
+    exclusive_cuisine: bool = False,
+) -> List[Dict[str, Any]]:
+    """Shape learned AI meals like professional catalog recipes."""
+    try:
+        from app.services.meal_learning_service import get_learned_meals
+
+        learned = get_learned_meals(
+            meal_type=meal_type,
+            dietary=dietary,
+            cuisine_prefs=cuisine_prefs,
+            exclusive_cuisine=exclusive_cuisine,
+            limit=60,
+        )
+    except Exception:
+        return []
+
+    out: List[Dict[str, Any]] = []
+    for m in learned:
+        entry = deepcopy(m)
+        # Catalog uses meal_type as a list for membership checks
+        entry["meal_type"] = [meal_type]
+        entry["health_tags"] = list(m.get("goal_tags") or m.get("health_tags") or [])
+        entry["professional"] = False
+        entry["learned"] = True
+        # Boost frequently reused AI meals
+        entry["_learn_boost"] = min(6, int(m.get("use_count") or 1))
+        out.append(entry)
+    return out
+
+
 def _filter_professional(
     meal_type: str,
     dietary: str,
@@ -161,27 +196,37 @@ def _filter_professional(
 ) -> List[Dict[str, Any]]:
     dietary = (dietary or "omnivore").lower()
     dislikes = [d.lower() for d in dislikes if d]
-    catalog = build_professional_catalog()
-    cuisine_set = set(cuisine_prefs or [])
+    catalog = build_professional_catalog() + _learned_as_catalog_entries(
+        meal_type,
+        dietary,
+        cuisine_prefs,
+        exclusive_cuisine=exclusive_cuisine,
+    )
+    cuisine_set = {str(c).lower() for c in (cuisine_prefs or []) if c}
 
     scored: List[Tuple[int, Dict[str, Any]]] = []
     for r in catalog:
-        if meal_type not in r.get("meal_type", []):
+        mt = r.get("meal_type", [])
+        if isinstance(mt, str):
+            mt = [mt]
+        if meal_type not in mt:
             continue
         if not _recipe_matches_diet(r, dietary):
             continue
         name = (r.get("name") or "").lower()
         if any(d in name for d in dislikes):
             continue
-        ctype = r.get("cuisine_type")
+        ctype = str(r.get("cuisine_type") or "").lower()
         if exclusive_cuisine and cuisine_set and ctype not in cuisine_set:
             # Soft prefer: still allow if name hints at cuisine
-            if not any(c.lower() in name for c in cuisine_set):
+            if not any(c in name for c in cuisine_set):
                 continue
 
         score = len(set(goal_tags) & set(r.get("health_tags", [])))
         if cuisine_set and ctype in cuisine_set:
             score += 5 if exclusive_cuisine else 2
+        if r.get("learned"):
+            score += 3 + int(r.get("_learn_boost") or 0)
         scored.append((score, r))
 
     scored.sort(key=lambda x: x[0], reverse=True)
@@ -194,10 +239,10 @@ def _filter_professional(
         cuisine_only = [
             r
             for r in catalog
-            if meal_type in r.get("meal_type", [])
+            if meal_type in (r.get("meal_type") if isinstance(r.get("meal_type"), list) else [r.get("meal_type")])
             and (
-                r.get("cuisine_type") in cuisine_set
-                or any(c.lower() in (r.get("name") or "").lower() for c in cuisine_set)
+                str(r.get("cuisine_type") or "").lower() in cuisine_set
+                or any(c in (r.get("name") or "").lower() for c in cuisine_set)
             )
         ]
         if cuisine_only:
@@ -206,8 +251,8 @@ def _filter_professional(
         any_cuisine = [
             r
             for r in catalog
-            if r.get("cuisine_type") in cuisine_set
-            or any(c.lower() in (r.get("name") or "").lower() for c in cuisine_set)
+            if str(r.get("cuisine_type") or "").lower() in cuisine_set
+            or any(c in (r.get("name") or "").lower() for c in cuisine_set)
         ]
         if any_cuisine:
             return any_cuisine
@@ -215,8 +260,34 @@ def _filter_professional(
     # Prefer mode fallback — same diet only, never open the full (meat) catalog
     return [
         r for r in catalog
-        if meal_type in r.get("meal_type", []) and _recipe_matches_diet(r, dietary)
+        if meal_type in (r.get("meal_type") if isinstance(r.get("meal_type"), list) else [r.get("meal_type")])
+        and _recipe_matches_diet(r, dietary)
     ]
+
+
+def _locked_plan_stub(user: Dict[str, Any], status: Dict[str, Any]) -> Dict[str, Any]:
+    monday, sunday = week_bounds()
+    return {
+        "id": 0,
+        "user_id": int(user["id"]),
+        "title": "Complete your coaching profile",
+        "plan_type": "locked",
+        "week_start": monday.isoformat(),
+        "week_end": sunday.isoformat(),
+        "start_date": monday.isoformat(),
+        "end_date": sunday.isoformat(),
+        "duration_days": 7,
+        "goals": [],
+        "meals": [],
+        "shopping_list": [],
+        "profile_locked": True,
+        "profile_status": status,
+        "ai_rationale": status.get("message")
+        or "Finish diet, cuisine, and about-you so we can build a real week.",
+        "generation_source": "locked",
+        "target_calories": None,
+        "macro_targets": {},
+    }
 
 
 def generate_weekly_plan(
@@ -227,17 +298,26 @@ def generate_weekly_plan(
     allow_ai: bool = True,
     cuisine_override: Optional[List[str]] = None,
     cuisine_mode: str = "prefer",
+    skip_profile_gate: bool = False,
 ) -> Dict[str, Any]:
     """
     Generate a Mon–Sun professional weekly plan and archive the previous current plan.
 
     Targets come from the production NutritionTargetEngine (BMR/TDEE + labs + learning).
     New product users get OpenAI meals; cohort seeds stay on the catalog.
+    AI meals are ingested into the learned catalog so the engine strengthens over time.
 
     cuisine_override: force cuisine list for this generation (e.g. ["Indian"]).
     cuisine_mode: "prefer" (weighted) or "exclusive" (almost all meals that cuisine).
     """
+    from app.services.diet_profile_service import profile_checklist
+
     user_id = int(user["id"])
+    if not skip_profile_gate:
+        status = profile_checklist(user)
+        if not status.get("can_generate_plan"):
+            raise ValueError(status.get("message") or "Complete your coaching profile first.")
+
     use_ai = allow_ai and ai_meal_generation_enabled_for(user)
     today = date.today()
     if for_next_week:
@@ -347,6 +427,20 @@ def generate_weekly_plan(
                 day += timedelta(days=1)
                 day_num += 1
 
+            # Persist AI meals into the shared learned catalog (engine gets stronger)
+            try:
+                from app.services.meal_learning_service import ingest_ai_meals
+
+                ingest_ai_meals(
+                    user_id=user_id,
+                    meals=meals,
+                    dietary=str(dietary).lower(),
+                    cuisine_prefs=cuisine_prefs,
+                    source="ai_live",
+                )
+            except Exception:
+                pass
+
     if not meals:
         # Catalog fallback (also used when AI keys are not yet configured)
         generation_source = "catalog"
@@ -437,10 +531,17 @@ def generate_weekly_plan(
 
 def ensure_current_week_plan(user: Dict[str, Any]) -> Dict[str, Any]:
     """Return current week's plan; create if missing or week rolled over."""
+    from app.services.diet_profile_service import profile_checklist
+
     existing = get_user_plan(int(user["id"]))
     monday, sunday = week_bounds()
     if existing and existing.get("week_start") == monday.isoformat() and existing.get("meals"):
         return existing
+
+    status = profile_checklist(user)
+    if not status.get("can_generate_plan"):
+        return _locked_plan_stub(user, status)
+
     return generate_weekly_plan(user, for_next_week=False)
 
 

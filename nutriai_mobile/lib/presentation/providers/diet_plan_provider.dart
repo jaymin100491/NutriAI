@@ -160,8 +160,12 @@ class DietPlanNotifier extends StateNotifier<DietPlanState> {
         error: null,
       );
     } catch (e) {
+      final msg = e.toString();
+      final soft = msg.contains('coaching profile') || msg.contains('unlock meal');
       state = state.copyWith(
-        error: 'Failed to generate weekly plan',
+        error: soft
+            ? 'Finish your coaching profile to unlock meal plans.'
+            : 'Failed to generate weekly plan',
         isLoading: false,
       );
     }
