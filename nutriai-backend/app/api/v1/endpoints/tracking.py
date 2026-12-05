@@ -116,6 +116,25 @@ async def log_meal_adherence(
         except Exception:
             pass
 
+    # Living playbook: done strengthens rules; skip demotes + may auto-synthesize avoid tips
+    if request.recipe_name:
+        try:
+            from app.db.store import get_user_plan
+            from app.services.dietitian_playbook import record_playbook_outcome
+
+            plan = get_user_plan(user_id) or {}
+            record_playbook_outcome(
+                dietary=str(prefs.get("dietary_preference") or "omnivore"),
+                cuisine_prefs=prefs.get("cuisine_preferences") or plan.get("cuisine_rotation"),
+                primary_goal=plan.get("primary_goal"),
+                outcome="done" if request.status == "done" else "skip",
+                meal_name=str(request.recipe_name),
+                reason=request.status,
+                directive_ids=(plan.get("dietitian_memory") or {}).get("playbook_applied"),
+            )
+        except Exception:
+            pass
+
     day_logs = [e for e in prefs["meal_adherence_logs"] if e.get("date") == log_date]
     done_n = sum(1 for e in day_logs if e.get("status") == "done")
     skipped_n = sum(1 for e in day_logs if e.get("status") == "skipped")

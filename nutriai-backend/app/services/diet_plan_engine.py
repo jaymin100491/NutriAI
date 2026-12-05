@@ -531,6 +531,22 @@ def suggest_replacement_meal(
     except Exception:
         pass
 
+    # Living playbook learns from swaps (auto-updates coaching script)
+    try:
+        from app.services.dietitian_playbook import record_playbook_outcome
+
+        record_playbook_outcome(
+            dietary=str(prefs.get("dietary_preference") or user.get("dietary_preference") or "omnivore"),
+            cuisine_prefs=prefs.get("cuisine_preferences") or plan.get("cuisine_rotation"),
+            primary_goal=plan.get("primary_goal"),
+            outcome="swap",
+            meal_name=old_recipe.get("name") or old_name,
+            reason=reason,
+            directive_ids=(plan.get("dietitian_memory") or {}).get("playbook_applied"),
+        )
+    except Exception:
+        pass
+
     recent_ids = [m.get("recipe_id") for m in plan["meals"] if m.get("recipe_id")]
     primary_goal = plan.get("primary_goal") or "increase_energy"
     rng = random.Random(user_id + day + hash(meal_type) + hash(tuple(prefs.get("dislikes", []))))

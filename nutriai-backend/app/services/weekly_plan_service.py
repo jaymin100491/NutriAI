@@ -449,10 +449,13 @@ def generate_weekly_plan(
             exclusive_cuisine=exclusive_cuisine,
             dietitian_brief=dietitian_brief,
             variety_seed=variety_seed,
+            primary_goal=primary_goal,
         )
         if ai and ai.get("meals"):
             generation_source = "ai_live"
             ai_rationale_extra = ai.get("rationale") or ""
+            dietitian_meta["playbook"] = ai.get("playbook")
+            dietitian_meta["playbook_applied"] = ai.get("playbook_applied")
             day = start
             day_num = 1
             by_day: Dict[int, List[Dict[str, Any]]] = {}
