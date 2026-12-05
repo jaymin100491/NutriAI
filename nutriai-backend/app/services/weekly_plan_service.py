@@ -391,6 +391,50 @@ def generate_weekly_plan(
         next((g.get("label") for g in goals if g.get("goal_type") == gt), gt) for gt in goal_types
     ]
 
+    # Compact RD memory — recent/rejected names only (never a year of full plans)
+    from app.services.dietitian_memory import (
+        build_dietitian_brief,
+        filter_ai_meals_against_memory,
+        is_too_similar,
+        record_served_week,
+    )
+
+    dietitian_brief = build_dietitian_brief(user_id)
+    variety_seed = int(dietitian_brief.get("variety_seed") or 0)
+    memory_recent = list(dietitian_brief.get("recent_meal_names") or [])
+    memory_rejected = list(dietitian_brief.get("rejected_meal_names") or [])
+    dietitian_meta: Dict[str, Any] = {"brief": dietitian_brief.get("summary")}
+
+    def _catalog_replacement(bad_meal: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """Swap an AI near-duplicate for a catalog/learned meal that passes memory checks."""
+        mt = str(bad_meal.get("meal_type") or "lunch").lower()
+        pool = _filter_professional(
+            mt,
+            dietary,
+            dislikes,
+            goal_tags,
+            cuisine_prefs,
+            exclusive_cuisine=exclusive_cuisine,
+        )
+        used = set(memory_recent) | set(memory_rejected)
+        for r in pool:
+            name = r.get("name") or ""
+            if name in used:
+                continue
+            bad, _ = is_too_similar(name, recent=memory_recent, rejected=memory_rejected)
+            if bad:
+                continue
+            recipe = deepcopy(r)
+            return {
+                **bad_meal,
+                "recipe_id": recipe.get("id"),
+                "recipe": recipe,
+                "cuisine_focus": recipe.get("cuisine_type"),
+                "dietitian_replaced": True,
+                "ai_generated": False,
+            }
+        return None
+
     if use_ai:
         ai = generate_ai_week_meals(
             dietary=dietary,
@@ -403,6 +447,8 @@ def generate_weekly_plan(
             lab_summary=lab_summary,
             biometric_notes=list(bio.get("notes") or []) + list(nutrition.notes),
             exclusive_cuisine=exclusive_cuisine,
+            dietitian_brief=dietitian_brief,
+            variety_seed=variety_seed,
         )
         if ai and ai.get("meals"):
             generation_source = "ai_live"
@@ -427,6 +473,19 @@ def generate_weekly_plan(
                 day += timedelta(days=1)
                 day_num += 1
 
+            # Local RD gate: replace near-duplicates of recent/rejected dishes
+            meals, dietitian_meta = filter_ai_meals_against_memory(
+                meals,
+                dietitian_brief,
+                replace_fn=_catalog_replacement,
+            )
+            if dietitian_meta.get("replaced"):
+                ai_rationale_extra = (
+                    (ai_rationale_extra + " ").strip()
+                    + f" Dietitian engine refreshed {dietitian_meta['replaced']} "
+                    "near-duplicate dish(es) from your history."
+                )
+
             # Persist AI meals into the shared learned catalog (engine gets stronger)
             try:
                 from app.services.meal_learning_service import ingest_ai_meals
@@ -445,9 +504,13 @@ def generate_weekly_plan(
         # Catalog fallback (also used when AI keys are not yet configured)
         generation_source = "catalog"
         rng = random.Random(
-            hash(f"{user_id}|{start.isoformat()}|{primary_goal}|{dietary}|{','.join(dislikes)}") & 0xFFFFFFFF
+            hash(
+                f"{user_id}|{start.isoformat()}|{primary_goal}|{dietary}|"
+                f"{','.join(dislikes)}|v{variety_seed}"
+            )
+            & 0xFFFFFFFF
         )
-        recent_names: List[str] = []
+        recent_names: List[str] = list(memory_recent[-12:])
         day = start
         day_num = 1
         while day <= end:
@@ -460,7 +523,15 @@ def generate_weekly_plan(
                     cuisine_prefs,
                     exclusive_cuisine=exclusive_cuisine,
                 )
-                pool = [p for p in pool if p["name"] not in recent_names[-8:]] or pool
+                fresh = []
+                for p in pool:
+                    name = p.get("name") or ""
+                    if name in recent_names[-10:]:
+                        continue
+                    bad, _ = is_too_similar(name, recent=recent_names, rejected=memory_rejected)
+                    if not bad:
+                        fresh.append(p)
+                pool = fresh or pool
                 recipe = deepcopy(rng.choice(pool[: max(3, min(12, len(pool)))]))
                 recent_names.append(recipe["name"])
                 meals.append(
@@ -477,8 +548,9 @@ def generate_weekly_plan(
             day += timedelta(days=1)
             day_num += 1
         ai_rationale_extra = (
-            "Built from the professional meal engine "
-            "(add OPENAI_API_KEY or ANTHROPIC_API_KEY for live on-the-fly generation of any cuisine)."
+            "Built from the professional meal engine with dietitian memory "
+            "(recent + rejected dishes avoided). "
+            "Add OPENAI_API_KEY or ANTHROPIC_API_KEY for live on-the-fly generation of any cuisine."
         )
 
     primary_label = next((g.get("label") for g in goals if g.get("goal_type") == primary_goal), primary_goal)
@@ -511,10 +583,12 @@ def generate_weekly_plan(
         "shopping_list": _build_shopping_list(meals),
         "biometric_notes": bio.get("notes", []),
         "generation_source": generation_source,
+        "dietitian_memory": dietitian_meta,
         "ai_rationale": (
             f"Fixed Mon–Sun plan for {start.isoformat()} → {end.isoformat()}. "
             f"Primary focus: {primary_label}. {source_note} "
             + (ai_rationale_extra + " " if ai_rationale_extra else "")
+            + f" Continuity: {dietitian_brief.get('summary', 'fresh patient')}. "
             + engine_note + " "
             + " ".join(bio.get("notes", []))
             + (f" Labs: {lab_summary}" if lab_summary else "")
@@ -526,6 +600,10 @@ def generate_weekly_plan(
     }
     saved = set_user_plan(user_id, plan)
     persist_plan_decision(user_id=user_id, plan=saved, targets=nutrition)
+    try:
+        record_served_week(user_id, meals, week_start=start.isoformat())
+    except Exception:
+        pass
     return saved
 
 

@@ -103,7 +103,11 @@ def _build_day_meals(
     recent_names: List[str],
     rng: random.Random,
     exclusive: bool = False,
+    rejected_names: Optional[List[str]] = None,
 ) -> List[Dict[str, Any]]:
+    from app.services.dietitian_memory import is_too_similar
+
+    rejected = list(rejected_names or [])
     meals: List[Dict[str, Any]] = []
     for meal_type in MEAL_TYPES:
         pool = _filter_professional(
@@ -114,7 +118,15 @@ def _build_day_meals(
             cuisine_prefs,
             exclusive_cuisine=exclusive,
         )
-        pool = [p for p in pool if p.get("name") not in recent_names[-8:]] or pool
+        fresh = []
+        for p in pool:
+            name = p.get("name") or ""
+            if name in recent_names[-10:]:
+                continue
+            bad, _ = is_too_similar(name, recent=recent_names, rejected=rejected)
+            if not bad:
+                fresh.append(p)
+        pool = fresh or [p for p in pool if p.get("name") not in recent_names[-8:]] or pool
         if not pool:
             continue
         recipe = deepcopy(rng.choice(pool[: max(3, min(10, len(pool)))]))
@@ -281,10 +293,19 @@ def start_progressive_regen(
         _set_job(user_id, status="done", message="Nothing to regenerate", pending_dates=[], ready_dates=[])
         return {"plan": plan, "job": get_regen_job(user_id), "immediate": True}
 
+    from app.services.dietitian_memory import build_dietitian_brief
+
+    brief = build_dietitian_brief(user_id)
+    rejected_names = list(brief.get("rejected_meal_names") or [])
     rng = random.Random(
-        hash(f"{user_id}|prog|{today.isoformat()}|{dietary}|{','.join(cuisine_prefs)}") & 0xFFFFFFFF
+        hash(
+            f"{user_id}|prog|{today.isoformat()}|{dietary}|{','.join(cuisine_prefs)}|"
+            f"v{brief.get('variety_seed', 0)}"
+        )
+        & 0xFFFFFFFF
     )
-    recent_names = [str((m.get("recipe") or {}).get("name") or "") for m in keep][-8:]
+    recent_names = list(brief.get("recent_meal_names") or [])[-16:]
+    recent_names += [str((m.get("recipe") or {}).get("name") or "") for m in keep][-8:]
 
     first_day = need_dates[0]
     first_meals = _build_day_meals(
@@ -298,6 +319,7 @@ def start_progressive_regen(
         recent_names=recent_names,
         rng=rng,
         exclusive=len(cuisine_prefs) == 1,
+        rejected_names=rejected_names,
     )
 
     # Placeholder pending markers for later days (so UI can show updating state)
@@ -414,6 +436,10 @@ def _background_fill_days(
     seed_names: List[str],
 ) -> None:
     try:
+        from app.services.dietitian_memory import build_dietitian_brief
+
+        brief = build_dietitian_brief(user_id)
+        rejected_names = list(brief.get("rejected_meal_names") or [])
         rng = random.Random(hash(f"{user_id}|bg|{date.today().isoformat()}") & 0xFFFFFFFF)
         recent_names = list(seed_names)
         ready = list((get_regen_job(user_id).get("ready_dates") or []))
@@ -432,6 +458,7 @@ def _background_fill_days(
                 recent_names=recent_names,
                 rng=rng,
                 exclusive=len(cuisine_prefs) == 1,
+                rejected_names=rejected_names,
             )
             plan = get_user_plan(user_id)
             if not plan:

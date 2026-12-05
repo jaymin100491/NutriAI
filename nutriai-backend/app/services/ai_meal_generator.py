@@ -24,11 +24,17 @@ _SYSTEM = """You are NutriAI's live dietitian chef for a production nutrition co
 Create a practical, appetizing Mon–Sunday meal plan tailored to the patient's
 dietary preference, cuisine preferences, goals, dislikes, and calorie target.
 
+You think like a real registered dietitian with continuity of care:
+- You remember what this patient ate recently and what they rejected or swapped.
+- You never dump a year of history into your thinking — use the compact DIETITIAN MEMORY brief.
+- Two weeks with the same diet/cuisine prefs must NOT produce near-identical weeks.
+- Prefer structural variety (different proteins, methods, regional sub-styles) over renaming the same dish.
+
 Rules:
 - Respect dietary preference strictly (vegan = no animal products; vegetarian = no meat/fish; pescatarian = no land meat).
 - Prefer requested cuisines heavily (if they want Mexican vegetarian, most meals should feel Mexican/Latin while staying vegetarian).
 - If a cuisine is uncommon, still invent authentic-feeling meals for that cuisine + diet.
-- Avoid every disliked ingredient/meal.
+- Avoid every disliked ingredient/meal AND anything similar to rejected/swapped dishes in memory.
 - Meals must be home-cookable, grocery-store realistic, and professional-sounding.
 - Vary dishes across the week; no duplicate meal names.
 - Wellness education only — not medical diagnosis or treatment.
@@ -173,7 +179,7 @@ def _extract_json(text: str) -> Optional[Dict[str, Any]]:
         return None
 
 
-def _call_openai(prompt: str) -> Optional[Dict[str, Any]]:
+def _call_openai(prompt: str, temperature: float = 0.7) -> Optional[Dict[str, Any]]:
     if not settings.OPENAI_API_KEY:
         return None
     try:
@@ -182,7 +188,7 @@ def _call_openai(prompt: str) -> Optional[Dict[str, Any]]:
         client = openai.OpenAI(api_key=settings.OPENAI_API_KEY)
         resp = client.chat.completions.create(
             model="gpt-4o-mini",
-            temperature=0.7,
+            temperature=max(0.4, min(1.0, float(temperature))),
             response_format={"type": "json_object"},
             messages=[
                 {"role": "system", "content": _SYSTEM},
@@ -312,9 +318,13 @@ def generate_ai_week_meals(
     lab_summary: Optional[str] = None,
     biometric_notes: Optional[List[str]] = None,
     exclusive_cuisine: bool = False,
+    dietitian_brief: Optional[Dict[str, Any]] = None,
+    variety_seed: int = 0,
 ) -> Optional[Dict[str, Any]]:
     """
     Returns {rationale, meals: [plan meal dicts with recipe]} or None.
+
+    dietitian_brief: compact memory (recent names, rejects) — never a full year of plans.
     """
     if not ai_meal_generation_enabled():
         return None
@@ -328,6 +338,20 @@ def generate_ai_week_meals(
         )
     else:
         cuisine_rule = f"Cuisine preferences (prioritize these): {', '.join(cuisines)}"
+
+    memory_block = ""
+    if dietitian_brief:
+        from app.services.dietitian_memory import format_brief_for_prompt
+
+        memory_block = format_brief_for_prompt(dietitian_brief) + "\n"
+
+    # Temperature rises slightly with variety_seed so long-term users don't get sticky weeks
+    creativity_note = (
+        f"Creative direction seed: {int(variety_seed)} — "
+        "use this to pick a different weekly theme (protein rotation, cooking methods, "
+        "regional sub-styles) than prior weeks with the same diet/cuisine prefs.\n"
+    )
+
     prompt = (
         f"Week starting: {week_start}\n"
         f"Weekdays in order: {', '.join(weekdays)}\n"
@@ -338,12 +362,16 @@ def generate_ai_week_meals(
         f"Daily calorie target: {target_calories} (distribute roughly across breakfast/lunch/dinner/snack)\n"
         f"Lab context: {lab_summary or 'n/a'}\n"
         f"Biometric notes: {'; '.join(biometric_notes or []) or 'n/a'}\n"
+        f"{memory_block}"
+        f"{creativity_note}"
         "Each meal needs 5–10 ingredients with real quantities AND 4–8 concrete cook steps.\n"
         "Vary dishes across the week; keep names appetizing and specific (not 'Healthy Bowl').\n"
         "Generate the full 28-meal JSON now."
     )
 
-    data = _call_openai(prompt) or _call_anthropic(prompt)
+    # Slightly higher temperature for long-tenured users (caps at 0.95)
+    temp = min(0.95, 0.7 + (0.03 * min(8, int(variety_seed or 0))))
+    data = _call_openai(prompt, temperature=temp) or _call_anthropic(prompt)
     if not data or not isinstance(data.get("meals"), list):
         logger.warning("AI meal generation returned no usable meals")
         return None
