@@ -179,7 +179,11 @@ def _extract_json(text: str) -> Optional[Dict[str, Any]]:
         return None
 
 
-def _call_openai(prompt: str, temperature: float = 0.7) -> Optional[Dict[str, Any]]:
+def _call_openai(
+    prompt: str,
+    temperature: float = 0.7,
+    system: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
     if not settings.OPENAI_API_KEY:
         return None
     try:
@@ -191,7 +195,7 @@ def _call_openai(prompt: str, temperature: float = 0.7) -> Optional[Dict[str, An
             temperature=max(0.4, min(1.0, float(temperature))),
             response_format={"type": "json_object"},
             messages=[
-                {"role": "system", "content": _SYSTEM},
+                {"role": "system", "content": system or _SYSTEM},
                 {"role": "user", "content": prompt},
             ],
         )
@@ -201,7 +205,7 @@ def _call_openai(prompt: str, temperature: float = 0.7) -> Optional[Dict[str, An
         return None
 
 
-def _call_anthropic(prompt: str) -> Optional[Dict[str, Any]]:
+def _call_anthropic(prompt: str, system: Optional[str] = None) -> Optional[Dict[str, Any]]:
     if not settings.ANTHROPIC_API_KEY:
         return None
     try:
@@ -211,7 +215,7 @@ def _call_anthropic(prompt: str) -> Optional[Dict[str, Any]]:
         resp = client.messages.create(
             model="claude-3-5-haiku-20241022",
             max_tokens=8000,
-            system=_SYSTEM,
+            system=system or _SYSTEM,
             messages=[{"role": "user", "content": prompt}],
         )
         text = "".join(getattr(b, "text", "") for b in resp.content)
@@ -320,17 +324,30 @@ def generate_ai_week_meals(
     exclusive_cuisine: bool = False,
     dietitian_brief: Optional[Dict[str, Any]] = None,
     variety_seed: int = 0,
+    primary_goal: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     """
     Returns {rationale, meals: [plan meal dicts with recipe]} or None.
 
     dietitian_brief: compact memory (recent names, rejects) — never a full year of plans.
+    System prompt is assembled from the living dietitian playbook (safe baseline + learned rules).
     """
     if not ai_meal_generation_enabled():
         return None
 
+    from app.services.dietitian_playbook import assemble_system_prompt
+
     cuisines = normalize_cuisine_list(cuisine_prefs) or ["Mediterranean", "American"]
     dietary = (dietary or "omnivore").lower()
+    goal_key = primary_goal or (goal_labels[0] if goal_labels else "general")
+
+    system_prompt, playbook_meta = assemble_system_prompt(
+        dietary=dietary,
+        cuisine_prefs=cuisines,
+        primary_goal=str(goal_key),
+        lab_summary=lab_summary,
+    )
+
     if exclusive_cuisine and cuisines:
         cuisine_rule = (
             f"EXCLUSIVE CUISINE WEEK: EVERY meal (all 28) MUST be authentic {cuisines[0]} cuisine. "
@@ -366,12 +383,15 @@ def generate_ai_week_meals(
         f"{creativity_note}"
         "Each meal needs 5–10 ingredients with real quantities AND 4–8 concrete cook steps.\n"
         "Vary dishes across the week; keep names appetizing and specific (not 'Healthy Bowl').\n"
+        "In playbook_applied, list the directive ids you actually used.\n"
         "Generate the full 28-meal JSON now."
     )
 
     # Slightly higher temperature for long-tenured users (caps at 0.95)
     temp = min(0.95, 0.7 + (0.03 * min(8, int(variety_seed or 0))))
-    data = _call_openai(prompt, temperature=temp) or _call_anthropic(prompt)
+    data = _call_openai(prompt, temperature=temp, system=system_prompt) or _call_anthropic(
+        prompt, system=system_prompt
+    )
     if not data or not isinstance(data.get("meals"), list):
         logger.warning("AI meal generation returned no usable meals")
         return None
@@ -449,4 +469,6 @@ def generate_ai_week_meals(
         "source": "ai_live",
         "cuisines": cuisines,
         "dietary": dietary,
+        "playbook": playbook_meta,
+        "playbook_applied": data.get("playbook_applied") or playbook_meta.get("directives_used"),
     }

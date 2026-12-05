@@ -132,6 +132,21 @@ class NutritionCalibrationRecord(Base):
     )
 
 
+class DietitianPlaybookRecord(Base):
+    """
+    Living dietitian 'script' — safe baseline + learnable directives that
+    auto-update from keep/swap/skip outcomes (segmented by diet|cuisine|goal).
+    """
+
+    __tablename__ = "dietitian_playbooks"
+
+    segment: Mapped[str] = mapped_column(String(160), primary_key=True)
+    payload: Mapped[dict] = mapped_column(JSON, default=dict)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
 class LearnedMealRecord(Base):
     """
     AI-generated meals persisted into a shared catalog so the plan engine

@@ -87,6 +87,42 @@ async def get_profile_status(current_user: dict = Depends(get_current_user)):
     return profile_checklist(current_user)
 
 
+@router.get("/playbook")
+async def get_dietitian_playbook(current_user: dict = Depends(get_current_user)):
+    """Living dietitian script for this user's diet|cuisine|goal segment."""
+    from app.services.dietitian_playbook import (
+        SAFE_BASELINE_RULES,
+        assemble_system_prompt,
+        get_playbook,
+        playbook_segment,
+        playbook_stats,
+        top_directives,
+    )
+
+    prefs = get_user_preferences(int(current_user["id"]))
+    dietary = prefs.get("dietary_preference") or current_user.get("dietary_preference") or "omnivore"
+    cuisines = prefs.get("cuisine_preferences") or []
+    plan = get_user_plan(int(current_user["id"])) or {}
+    goal = plan.get("primary_goal") or "general"
+    segment = playbook_segment(dietary=dietary, cuisine_prefs=cuisines, primary_goal=goal)
+    payload = get_playbook(segment)
+    _, meta = assemble_system_prompt(
+        dietary=dietary,
+        cuisine_prefs=cuisines,
+        primary_goal=str(goal),
+    )
+    return {
+        "segment": segment,
+        "safe_baseline": SAFE_BASELINE_RULES,
+        "living_directives": top_directives(payload, n=12),
+        "outcome_counts": payload.get("outcome_counts"),
+        "auto_rules_created": payload.get("auto_rules_created"),
+        "version": payload.get("version"),
+        "meta": meta,
+        "fleet": playbook_stats(),
+    }
+
+
 @router.get("/current", response_model=DietPlanResponse)
 async def get_current_diet_plan(current_user: dict = Depends(get_current_user)):
     """Current Mon–Sun week plan (creates one if missing)."""
