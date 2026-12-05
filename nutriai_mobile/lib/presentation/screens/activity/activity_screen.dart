@@ -6,6 +6,7 @@ import '../../../core/constants/api_constants.dart';
 import '../../../core/network/dio_client.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../widgets/craft/craft.dart';
+import '../../widgets/profile_incomplete_banner.dart';
 
 /// Production Trainer surface — daily high-density session + check-in + progression.
 class ActivityScreen extends ConsumerStatefulWidget {
@@ -141,6 +142,12 @@ class _ActivityScreenState extends ConsumerState<ActivityScreen> {
         : <String, dynamic>{};
     final chart = (_progress?['chart'] as List? ?? []).whereType<Map>().toList();
     final story = _progress?['story']?.toString() ?? '';
+    final nextStep = (_today?['next_step'] is Map
+            ? Map<String, dynamic>.from(_today!['next_step'] as Map)
+            : null) ??
+        (_progress?['next_step'] is Map
+            ? Map<String, dynamic>.from(_progress!['next_step'] as Map)
+            : null);
 
     return Scaffold(
       backgroundColor: AppTheme.backgroundColor,
@@ -175,6 +182,35 @@ class _ActivityScreenState extends ConsumerState<ActivityScreen> {
                       ).craftIn(),
                       const SizedBox(height: 14),
                       _buildStatsRow(profile, stats).craftIn(delayMs: 30),
+                      if (nextStep != null && setupComplete) ...[
+                        const SizedBox(height: 14),
+                        TrainerNextStepBanner(
+                          nextStep: nextStep,
+                          onOpen: () {
+                            // Scroll attention to setup edit when reviewing
+                            if (nextStep['kind'] == 'review_setup') {
+                              setState(() {
+                                _today = {...?_today, 'setup_complete': false};
+                              });
+                            }
+                          },
+                          onDismiss: () async {
+                            try {
+                              await ref
+                                  .read(dioClientProvider)
+                                  .dio
+                                  .post(ApiConstants.trainerNextStepAck);
+                            } catch (_) {}
+                            if (!mounted) return;
+                            setState(() {
+                              _today = {...?_today, 'next_step': null};
+                              if (_progress != null) {
+                                _progress = {..._progress!, 'next_step': null};
+                              }
+                            });
+                          },
+                        ).craftIn(delayMs: 40),
+                      ],
                       const SizedBox(height: 18),
                       if (!setupComplete) ...[
                         _buildSetupCard().craftIn(delayMs: 50),

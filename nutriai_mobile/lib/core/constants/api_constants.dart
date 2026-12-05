@@ -25,6 +25,7 @@ class ApiConstants {
   static const String latestLabResult = '$apiV1/lab-results/latest';
   static const String sampleLabOrder = '$apiV1/lab-results/sample-lab-order';
   static const String dietPlanPreferences = '$apiV1/diet-plans/preferences';
+  static const String dietProfileStatus = '$apiV1/diet-plans/profile-status';
 
   static const String currentDietPlan = '$apiV1/diet-plans/current';
   static const String generateDietPlan = '$apiV1/diet-plans/generate';
@@ -42,6 +43,7 @@ class ApiConstants {
   static const String trainerSetup = '$apiV1/activity/trainer/setup';
   static const String trainerCheckIn = '$apiV1/activity/trainer/check-in';
   static const String trainerProgress = '$apiV1/activity/trainer/progress';
+  static const String trainerNextStepAck = '$apiV1/activity/trainer/next-step/ack';
   static const String trainerOptions = '$apiV1/activity/trainer/options';
 
   static const String adminUsers = '$apiV1/admin/users';

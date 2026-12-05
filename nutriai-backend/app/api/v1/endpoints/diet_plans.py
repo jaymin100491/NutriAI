@@ -51,12 +51,17 @@ class PreferencesUpdate(BaseModel):
     date_of_birth: Optional[str] = None
     activity_level: Optional[str] = None
     demographics_complete: Optional[bool] = None
+    diet_profile_complete: Optional[bool] = None
     regenerate_plan: bool = True
 
 
 @router.get("/preferences")
 async def get_preferences(current_user: dict = Depends(get_current_user)):
+    from app.services.diet_profile_service import profile_checklist
+    from app.services.meal_learning_service import learned_catalog_stats
+
     prefs = get_user_preferences(int(current_user["id"]))
+    status = profile_checklist(current_user, prefs)
     return {
         "dietary_preference": prefs.get("dietary_preference", current_user.get("dietary_preference", "omnivore")),
         "dislikes": prefs.get("dislikes", []),
@@ -69,7 +74,17 @@ async def get_preferences(current_user: dict = Depends(get_current_user)):
         "date_of_birth": prefs.get("date_of_birth"),
         "activity_level": prefs.get("activity_level") or "moderate",
         "demographics_complete": bool(prefs.get("demographics_complete")),
+        "diet_profile_complete": bool(prefs.get("diet_profile_complete")) or status.get("complete"),
+        "profile_status": status,
+        "learned_catalog": learned_catalog_stats(),
     }
+
+
+@router.get("/profile-status")
+async def get_profile_status(current_user: dict = Depends(get_current_user)):
+    from app.services.diet_profile_service import profile_checklist
+
+    return profile_checklist(current_user)
 
 
 @router.get("/current", response_model=DietPlanResponse)
@@ -87,7 +102,10 @@ async def get_plan_schedule(current_user: dict = Depends(get_current_user)):
 @router.post("/weekly/generate", response_model=DietPlanResponse)
 async def generate_this_week_plan(current_user: dict = Depends(get_current_user)):
     """Force-generate / refresh this week's Mon–Sun plan."""
-    return generate_weekly_plan(current_user, for_next_week=False)
+    try:
+        return generate_weekly_plan(current_user, for_next_week=False)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
 
 @router.post("/weekly/next", response_model=DietPlanResponse)
@@ -96,7 +114,10 @@ async def generate_next_week_plan(current_user: dict = Depends(get_current_user)
     Generate next Mon–Sun week (normally done on Friday from biometrics + goals).
     Allowed any day for admin/demo; UI should highlight Fridays.
     """
-    return friday_release_next_week(current_user)
+    try:
+        return friday_release_next_week(current_user)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
 
 @router.get("/history")
@@ -220,7 +241,9 @@ async def update_preferences(
     }
 
     if request.dietary_preference is not None:
-        prefs["dietary_preference"] = request.dietary_preference
+        from app.services.diet_profile_service import normalize_dietary_preference
+
+        prefs["dietary_preference"] = normalize_dietary_preference(request.dietary_preference)
     if request.dislikes is not None:
         prefs["dislikes"] = [d.strip().lower() for d in request.dislikes if d.strip()]
     if request.cuisine_preferences is not None:
@@ -239,6 +262,12 @@ async def update_preferences(
         prefs["activity_level"] = level if level else "moderate"
     if request.demographics_complete is not None:
         prefs["demographics_complete"] = bool(request.demographics_complete)
+    if request.diet_profile_complete is not None:
+        prefs["diet_profile_complete"] = bool(request.diet_profile_complete)
+        if request.diet_profile_complete:
+            from datetime import datetime, timezone as _tz
+
+            prefs["diet_profile_completed_at"] = datetime.now(_tz.utc).isoformat()
 
     after = {
         "dietary_preference": prefs.get("dietary_preference", "omnivore"),
@@ -262,32 +291,40 @@ async def update_preferences(
 
     set_user_preferences(user_id, prefs)
 
+    from app.services.diet_profile_service import profile_checklist
+
+    profile_status = profile_checklist(current_user, prefs)
+
     plan = None
     patch_meta = None
     regen_job = None
     if request.regenerate_plan and changed:
-        user = {
-            **current_user,
-            "dietary_preference": prefs.get("dietary_preference", "omnivore"),
-            "cuisine_preferences": prefs.get("cuisine_preferences", []),
-            "allergies": prefs.get("allergies", []),
-        }
-        # Progressive: first future day ready now; rest fill in background.
-        # Never touches past days or meals marked Done.
-        result = start_progressive_regen(
-            user,
-            change_summary=(
-                f"Preferences → {prefs.get('dietary_preference', 'omnivore')}"
-                f" / {', '.join(prefs.get('cuisine_preferences') or []) or 'mixed cuisine'}"
-            ),
-        )
-        plan = result.get("plan")
-        regen_job = result.get("job")
-        patch_meta = (plan or {}).get("preference_patch")
-        if history:
-            history[-1]["plan_patch"] = patch_meta
-            prefs["preference_history"] = history[-50:]
-            set_user_preferences(user_id, prefs)
+        if not profile_status.get("can_generate_plan"):
+            # Don't regenerate while profile is incomplete — save prefs only
+            pass
+        else:
+            user = {
+                **current_user,
+                "dietary_preference": prefs.get("dietary_preference", "omnivore"),
+                "cuisine_preferences": prefs.get("cuisine_preferences", []),
+                "allergies": prefs.get("allergies", []),
+            }
+            # Progressive: first future day ready now; rest fill in background.
+            # Never touches past days or meals marked Done.
+            result = start_progressive_regen(
+                user,
+                change_summary=(
+                    f"Preferences → {prefs.get('dietary_preference', 'omnivore')}"
+                    f" / {', '.join(prefs.get('cuisine_preferences') or []) or 'mixed cuisine'}"
+                ),
+            )
+            plan = result.get("plan")
+            regen_job = result.get("job")
+            patch_meta = (plan or {}).get("preference_patch")
+            if history:
+                history[-1]["plan_patch"] = patch_meta
+                prefs["preference_history"] = history[-50:]
+                set_user_preferences(user_id, prefs)
 
     return {
         "preferences": {
@@ -301,8 +338,11 @@ async def update_preferences(
             "date_of_birth": prefs.get("date_of_birth"),
             "activity_level": prefs.get("activity_level") or "moderate",
             "demographics_complete": bool(prefs.get("demographics_complete")),
+            "diet_profile_complete": bool(prefs.get("diet_profile_complete")) or profile_status.get("complete"),
             "preference_history": prefs.get("preference_history", []),
+            "profile_status": profile_status,
         },
+        "profile_status": profile_status,
         "plan_regenerated": plan is not None,
         "remaining_days_only": bool(patch_meta),
         "preference_patch": patch_meta,

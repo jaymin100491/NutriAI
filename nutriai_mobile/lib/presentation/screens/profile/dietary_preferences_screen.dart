@@ -18,7 +18,10 @@ class _DietaryPreferencesScreenState
     ('pescatarian', 'Pescatarian', 'Fish and plants — no meat'),
     ('vegetarian', 'Vegetarian', 'No meat or fish'),
     ('vegan', 'Vegan', 'Plant-based only'),
+    ('other', 'Other', 'Type your own (Jain, Halal, keto…)'),
   ];
+
+  static const _knownDiets = {'omnivore', 'pescatarian', 'vegetarian', 'vegan'};
 
   static const _cuisineOptions = [
     'Indian',
@@ -32,6 +35,7 @@ class _DietaryPreferencesScreenState
   ];
 
   String _dietaryPreference = 'omnivore';
+  final _customDietController = TextEditingController();
   final Set<String> _cuisines = {};
   final List<String> _dislikes = [];
   List<Map<String, dynamic>> _history = [];
@@ -50,7 +54,15 @@ class _DietaryPreferencesScreenState
   void dispose() {
     _dislikeController.dispose();
     _cuisineController.dispose();
+    _customDietController.dispose();
     super.dispose();
+  }
+
+  String get _resolvedDietary {
+    if (_dietaryPreference != 'other') return _dietaryPreference;
+    final custom =
+        _customDietController.text.trim().toLowerCase().replaceAll(' ', '_');
+    return custom.isEmpty ? 'omnivore' : custom;
   }
 
   void _addCuisine() {
@@ -68,8 +80,14 @@ class _DietaryPreferencesScreenState
           await ref.read(dietPlanRepositoryProvider).getPreferences();
       if (!mounted) return;
       setState(() {
-        _dietaryPreference =
-            (prefs['dietary_preference'] as String?) ?? 'omnivore';
+        final diet = (prefs['dietary_preference'] as String?) ?? 'omnivore';
+        if (_knownDiets.contains(diet)) {
+          _dietaryPreference = diet;
+          _customDietController.clear();
+        } else {
+          _dietaryPreference = 'other';
+          _customDietController.text = diet.replaceAll('_', ' ');
+        }
         _cuisines
           ..clear()
           ..addAll(
@@ -99,7 +117,7 @@ class _DietaryPreferencesScreenState
     setState(() => _saving = true);
     try {
       await ref.read(dietPlanNotifierProvider.notifier).updatePreferences(
-            dietaryPreference: _dietaryPreference,
+            dietaryPreference: _resolvedDietary,
             cuisinePreferences: _cuisines.toList(),
             dislikes: _dislikes,
             regeneratePlan: true,
@@ -170,6 +188,16 @@ class _DietaryPreferencesScreenState
                     ),
                   );
                 }),
+                if (_dietaryPreference == 'other') ...[
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: _customDietController,
+                    decoration: const InputDecoration(
+                      hintText: 'e.g. Jain, Halal, keto, gluten-free',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 24),
                 const Text(
                   'Favorite cuisines',

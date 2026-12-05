@@ -13,6 +13,7 @@ from app.db.database import get_db
 from app.db.store import get_user_preferences, set_user_preferences
 from app.services.lab_result_service import get_lab_results_for_user
 from app.services.trainer_engine import (
+    acknowledge_trainer_next_step,
     check_in_today,
     get_or_create_today_session,
     save_trainer_setup,
@@ -147,6 +148,12 @@ async def trainer_progress_endpoint(
     current_user: dict = Depends(get_current_user),
 ):
     return trainer_progress(current_user, days=days)
+
+
+@router.post("/trainer/next-step/ack")
+async def trainer_next_step_ack(current_user: dict = Depends(get_current_user)):
+    acknowledge_trainer_next_step(int(current_user["id"]))
+    return {"ok": True}
 
 
 @router.get("/trainer/options")
