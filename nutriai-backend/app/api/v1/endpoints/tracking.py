@@ -101,6 +101,21 @@ async def log_meal_adherence(
     prefs["meal_adherence_logs"] = logs[-200:]
     set_user_preferences(user_id, prefs)
 
+    # Soft dietitian signal: skipped meals should not keep coming back similar
+    if request.status == "skipped" and request.recipe_name:
+        try:
+            from app.services.dietitian_memory import record_rejected_meal
+
+            record_rejected_meal(
+                user_id,
+                name=str(request.recipe_name),
+                meal_type=meal_type,
+                reason="skipped",
+                source="adherence_skip",
+            )
+        except Exception:
+            pass
+
     day_logs = [e for e in prefs["meal_adherence_logs"] if e.get("date") == log_date]
     done_n = sum(1 for e in day_logs if e.get("status") == "done")
     skipped_n = sum(1 for e in day_logs if e.get("status") == "skipped")

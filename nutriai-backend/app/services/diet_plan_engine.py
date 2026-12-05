@@ -507,7 +507,7 @@ def suggest_replacement_meal(
 
     if add_to_dislikes and old_name:
         # Remember key proteins / dish cues so we don't serve similar again
-        tokens = [t for t in old_name.replace(",", " ").split() if len(t) > 3][:3]
+        tokens = [t for t in old_name.replace(",", " ").strip().split() if len(t) > 3][:3]
         for token in tokens:
             if token not in prefs.setdefault("dislikes", []):
                 prefs["dislikes"].append(token)
@@ -516,6 +516,20 @@ def suggest_replacement_meal(
         prefs.setdefault("dislike_reasons", []).append({"meal": old_name, "reason": reason})
 
     set_user_preferences(user_id, prefs)
+
+    # Structured dietitian memory — future OpenAI weeks avoid similar dishes
+    try:
+        from app.services.dietitian_memory import record_rejected_meal
+
+        record_rejected_meal(
+            user_id,
+            name=old_recipe.get("name") or old_name,
+            meal_type=meal_type,
+            reason=reason,
+            source="dislike_swap",
+        )
+    except Exception:
+        pass
 
     recent_ids = [m.get("recipe_id") for m in plan["meals"] if m.get("recipe_id")]
     primary_goal = plan.get("primary_goal") or "increase_energy"
